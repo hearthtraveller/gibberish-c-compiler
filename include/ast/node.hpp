@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast/visitor.hpp"
+#include "ast/value_type.hpp"
 #include "utils/source.hpp"
 
 #include <cstddef>
@@ -33,7 +34,7 @@ namespace gibc::ast
   {
     using Node::Node;
 
-    std::optional<SimpleType> inferredType;
+    TypeRef inferredType;
   };
 
   struct Pattern : Node

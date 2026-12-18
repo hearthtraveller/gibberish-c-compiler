@@ -13,6 +13,8 @@ extern "C"
   int64_t gib_rt_uninteger(void *value);
   double gib_rt_unfloat(void *value);
   void *gib_rt_string(const char *bytes, int64_t length);
+  void *gib_rt_concat(void *left, void *right);
+  void *gib_rt_cast(void *value, int32_t kind);
   void *gib_rt_object(int32_t kind, int64_t tag, int32_t fields);
   void *gib_rt_field(void *object, int32_t index);
   void gib_rt_field_set(void *object, int32_t index, void *value);

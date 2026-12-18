@@ -148,6 +148,14 @@ namespace gibc::ast
 
   struct CallExpr final : Expr
   {
+    enum class Kind
+    {
+      Function,
+      Method,
+      Builtin,
+      Variant,
+      Output
+    };
     explicit CallExpr(ExprPtr callee, SourceRange range = {}) : Expr(range), callee(std::move(callee))
     {
     }
@@ -155,6 +163,8 @@ namespace gibc::ast
     ExprPtr callee;
     std::vector<ExprPtr> arguments;
     bool trailingComma = false;
+    Kind resolvedKind = Kind::Function;
+    std::size_t resolvedTarget = 0;
 
     void accept(Visitor &visitor) const override
     {

@@ -43,9 +43,9 @@ namespace gibc::driver
       case Output::Ir:
       {
         auto program = parser::parse(tokens);
-        semantic::analyze(program);
+        const auto model = semantic::analyze(program);
         if (output == Output::Ir)
-          ir::generate(program, out);
+          ir::generate(model, out);
         break;
       }
       }
@@ -57,6 +57,9 @@ namespace gibc::driver
     try
     {
       compile(readSource(options.sourcePath), options.output, out);
+      out.flush();
+      if (!out)
+        throw std::runtime_error("cannot write compiler output");
       return 0;
     }
     catch (const Diagnostic &error)

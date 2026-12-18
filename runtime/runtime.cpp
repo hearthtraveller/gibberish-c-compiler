@@ -234,6 +234,46 @@ namespace
 
 extern "C"
 {
+  void *gib_rt_concat(void *left, void *right)
+  {
+    return boundary(
+      [&]
+      {
+        return string(object(left)->bytes + object(right)->bytes);
+      });
+  }
+  void *gib_rt_cast(void *value, int32_t kind)
+  {
+    return boundary(
+      [&]() -> Object *
+      {
+        auto *v = object(value);
+        const long double number =
+          v->kind == F64 ? static_cast<long double>(v->real) : static_cast<long double>(v->integer);
+        if (kind == F64)
+        {
+          auto *result = make(F64);
+          result->real = static_cast<double>(number);
+          return result;
+        }
+        if (kind == Bool)
+          return integer(number != 0, Bool);
+        const auto truncated = std::trunc(number);
+        const long double upper = kind == I64    ? std::ldexp(1.0L, 63)
+                                  : kind == U32  ? std::ldexp(1.0L, 32)
+                                  : kind == Char ? 0x110000L
+                                                 : std::ldexp(1.0L, 31);
+        const long double lower = kind == I64                   ? -std::ldexp(1.0L, 63)
+                                  : kind == U32 || kind == Char ? 0
+                                                                : -std::ldexp(1.0L, 31);
+        if (!std::isfinite(truncated) || truncated < lower || truncated >= upper)
+          gib_panic(11);
+        const auto converted = static_cast<int64_t>(truncated);
+        if (kind == Char && !gibc::isUnicodeScalar(static_cast<char32_t>(converted)))
+          gib_panic(11);
+        return integer(converted, kind);
+      });
+  }
   void *gib_rt_integer(int64_t value, int32_t kind)
   {
     return boundary(
