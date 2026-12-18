@@ -282,12 +282,13 @@ namespace gibc::ir
       code += llvmType(args[i].type) + " " + args[i].name;
     }
     code += ')';
+    runtime("void", "gib_rt_collect", {});
     if (t->kind == K::Unit)
     {
       body << "  " << code << '\n';
       return {t, "zeroinitializer"};
     }
-    return {t, instruction(code)};
+    return protect({t, instruction(code)});
   }
 
   Value FunctionEmitter::expression(const Expr &expr)

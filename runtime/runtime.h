@@ -67,7 +67,13 @@ extern "C"
   void *gib_rt_iter_get(void *object, int32_t index);
   void *gib_rt_range(int64_t first, int64_t last, int64_t step, int32_t kind, uint8_t inclusive);
   void gib_rt_print(void *format, void *arguments, uint8_t error);
-  // 当前采用进程级对象区域；退出时统一释放，包括共享和成环对象。
+  // 根地址必须在对应帧退出前有效；只有显式安全点可以触发回收。
+  int64_t gib_rt_frame_enter(void);
+  void gib_rt_root(void **address);
+  void gib_rt_frame_leave(int64_t frame);
+  void gib_rt_collect(void);
+  int64_t gib_rt_live_objects(void);
+  // 正常结束时释放根表和剩余对象。
   void gib_rt_shutdown(void);
 
 #ifdef __cplusplus

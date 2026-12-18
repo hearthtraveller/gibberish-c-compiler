@@ -133,7 +133,8 @@ namespace gibc::ir
       body << "  " << call << '\n';
       return {};
     }
-    return instruction(call);
+    const auto value = instruction(call);
+    return ret == "ptr" ? rootPointer(value) : value;
   }
 
   void FunctionEmitter::start(const std::string &name)
@@ -170,18 +171,24 @@ namespace gibc::ir
   {
     const auto name = "%slot." + std::to_string(id);
     if (allocated.insert(id).second)
+    {
       slots << "  " << name << " = alloca " << llvmType(t) << '\n';
+      slots << "  store " << llvmType(t) << " zeroinitializer, ptr " << name << '\n';
+      rootStorage(name, t);
+    }
     return name;
   }
   std::string FunctionEmitter::scratch(TypeRef t)
   {
     const auto name = "%result." + std::to_string(nextId++);
     slots << "  " << name << " = alloca " << llvmType(t) << '\n';
+    slots << "  store " << llvmType(t) << " zeroinitializer, ptr " << name << '\n';
+    rootStorage(name, t);
     return name;
   }
   Value FunctionEmitter::load(const std::string &name, TypeRef t)
   {
-    return {t, instruction("load " + llvmType(t) + ", ptr " + name)};
+    return protect({t, instruction("load " + llvmType(t) + ", ptr " + name)});
   }
   void FunctionEmitter::store(const std::string &name, const Value &v)
   {
@@ -194,11 +201,44 @@ namespace gibc::ir
       if (!loops[i - 1].iterable.empty())
         runtime("void", "gib_rt_iter_end", {{"ptr", loops[i - 1].iterable}});
   }
+  void FunctionEmitter::rootStorage(const std::string &address, TypeRef type)
+  {
+    if (llvmType(type) == "ptr")
+    {
+      roots.push_back(address);
+      return;
+    }
+    if (type->kind != K::Tuple && type->kind != K::Record)
+      return;
+    for (size_t i = 0; i < type->elements.size(); ++i)
+    {
+      const auto field = "%gc.field." + std::to_string(nextId++);
+      slots << "  " << field << " = getelementptr " << llvmType(type) << ", ptr " << address << ", i32 0, i32 " << i
+            << '\n';
+      rootStorage(field, type->elements[i]);
+    }
+  }
+  std::string FunctionEmitter::rootPointer(const std::string &pointer)
+  {
+    store(scratch(valueType(K::Str)), {valueType(K::Str), pointer});
+    return pointer;
+  }
+  Value FunctionEmitter::protect(Value value)
+  {
+    if (terminated)
+      return value;
+    if (llvmType(value.type) == "ptr")
+      rootPointer(value.name);
+    else if (value.type->kind == K::Tuple || value.type->kind == K::Record)
+      store(scratch(value.type), value);
+    return value;
+  }
   void FunctionEmitter::result(Value value)
   {
     if (terminated)
       return;
     cleanup(0);
+    body << "  call void @gib_rt_frame_leave(i64 %gc.frame)\n";
     if (function.result->kind == K::Unit)
       body << "  ret void\n";
     else
@@ -230,7 +270,24 @@ namespace gibc::ir
         out << ", ";
       out << llvmType(function.parameters[p]) << " %arg." << p;
     }
-    out << ") {\nentry:\n" << slots.str() << body.str() << "}\n\n";
+    out << ") {\nentry:\n" << slots.str();
+    auto instructions = body.str();
+    if (roots.empty())
+    {
+      const std::string leave = "  call void @gib_rt_frame_leave(i64 %gc.frame)\n";
+      for (auto pos = instructions.find(leave); pos != std::string::npos; pos = instructions.find(leave))
+        instructions.erase(pos, leave.size());
+    }
+    else
+    {
+      module.declarations.insert("declare i64 @gib_rt_frame_enter()");
+      module.declarations.insert("declare void @gib_rt_root(ptr)");
+      module.declarations.insert("declare void @gib_rt_frame_leave(i64)");
+      out << "  %gc.frame = call i64 @gib_rt_frame_enter()\n";
+      for (const auto &root : roots)
+        out << "  call void @gib_rt_root(ptr " << root << ")\n";
+    }
+    out << instructions << "}\n\n";
   }
 
   void generate(const semantic::Model &model, std::ostream &out)

@@ -105,6 +105,7 @@ namespace gibc::ir
       const auto condition = label(), contents = label(), exit = label();
       jump(condition);
       start(condition);
+      runtime("void", "gib_rt_collect", {});
       const auto test = expression(*v->condition);
       if (terminated)
         return;
@@ -122,6 +123,7 @@ namespace gibc::ir
       const auto contents = label(), exit = label();
       jump(contents);
       start(contents);
+      runtime("void", "gib_rt_collect", {});
       loops.push_back({exit, contents, {}});
       block(v->body);
       loops.pop_back();
@@ -141,6 +143,7 @@ namespace gibc::ir
       runtime("void", "gib_rt_iter_begin", {{"ptr", iterable.name}});
       jump(condition);
       start(condition);
+      runtime("void", "gib_rt_collect", {});
       const auto i = load(index, i32);
       const auto size = runtime("i32", "gib_rt_length", {{"ptr", iterable.name}});
       branch(instruction("icmp slt i32 " + i.name + ", " + size), contents, exit);

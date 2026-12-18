@@ -20,6 +20,7 @@ namespace
 {
   struct Object
   {
+    bool marked = false;
     int kind;
     int64_t integer = 0;
     double real = 0;
@@ -31,6 +32,8 @@ namespace
   };
 
   std::vector<std::unique_ptr<Object>> objects;
+  std::vector<void **> roots;
+  size_t collectionThreshold = 1024;
 
   template <class F> auto boundary(F function) -> decltype(function())
   {
@@ -217,6 +220,73 @@ namespace
 
 extern "C"
 {
+  int64_t gib_rt_frame_enter(void)
+  {
+    return static_cast<int64_t>(roots.size());
+  }
+  void gib_rt_root(void **address)
+  {
+    boundary(
+      [&]
+      {
+        roots.push_back(address);
+      });
+  }
+  void gib_rt_frame_leave(int64_t frame)
+  {
+    if (frame < 0 || static_cast<uint64_t>(frame) > roots.size())
+      gib_panic(8);
+    roots.resize(static_cast<size_t>(frame));
+  }
+  void gib_rt_collect(void)
+  {
+    boundary(
+      [&]
+      {
+        static const bool stress = std::getenv("GIB_GC_STRESS") != nullptr;
+        if (!stress && objects.size() < collectionThreshold)
+          return;
+        std::vector<Object *> pending;
+        auto mark = [&](Object *value)
+        {
+          if (value && !value->marked)
+          {
+            value->marked = true;
+            pending.push_back(value);
+          }
+        };
+        for (auto **root : roots)
+          mark(static_cast<Object *>(*root));
+        while (!pending.empty())
+        {
+          auto *value = pending.back();
+          pending.pop_back();
+          for (auto *field : value->fields)
+            mark(field);
+          for (const auto &[key, item] : value->entries)
+          {
+            mark(key);
+            mark(item);
+          }
+        }
+        objects.erase(std::remove_if(objects.begin(), objects.end(),
+                                     [](const auto &value)
+                                     {
+                                       if (!value->marked)
+                                         return true;
+                                       value->marked = false;
+                                       return false;
+                                     }),
+                      objects.end());
+        collectionThreshold = objects.size() > (std::numeric_limits<size_t>::max() - 1024) / 2
+                                ? std::numeric_limits<size_t>::max()
+                                : objects.size() * 2 + 1024;
+      });
+  }
+  int64_t gib_rt_live_objects(void)
+  {
+    return static_cast<int64_t>(objects.size());
+  }
   void *gib_rt_concat(void *left, void *right)
   {
     return boundary(
@@ -600,6 +670,8 @@ extern "C"
   }
   void gib_rt_shutdown(void)
   {
+    roots.clear();
     objects.clear();
+    collectionThreshold = 1024;
   }
 }

@@ -77,12 +77,16 @@ namespace gibc::ir
     void pattern(const ast::Pattern &pattern, Value value, const std::string &failure = {});
     void patternFields(const std::vector<ast::FieldPattern> &fields, Value value, const std::string &failure);
     void cleanup(std::size_t first);
+    void rootStorage(const std::string &address, ast::TypeRef type);
+    std::string rootPointer(const std::string &pointer);
+    Value protect(Value value);
     void result(Value value);
     ModuleEmitter &module;
     const semantic::Function &function;
     std::ostringstream slots, body;
     std::set<ast::SymbolId> allocated;
     std::vector<Loop> loops;
+    std::vector<std::string> roots;
     std::size_t nextId = 0;
     bool terminated = false;
   };
