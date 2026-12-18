@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(GibCC DESCRIPTION "Compiler for the Gibberish language" LANGUAGES CXX)
+project(GibCC DESCRIPTION "Compiler for the Gibberish language" LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,7 +44,13 @@ target_include_directories(gibc_core PUBLIC include)
 add_executable(gibc src/main.cpp)
 target_link_libraries(gibc PRIVATE gibc_core CLI11::CLI11)
 
+add_library(gib_runtime STATIC runtime/runtime.cpp runtime/panic.c src/utils/utf8.cpp)
+target_include_directories(gib_runtime PRIVATE include)
+set_target_properties(gib_runtime PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
 install(TARGETS gibc RUNTIME DESTINATION bin)
 install(FILES runtime/panic.c DESTINATION share/gibc/runtime)
+install(TARGETS gib_runtime ARCHIVE DESTINATION lib)
+install(FILES runtime/runtime.h DESTINATION include/gibc)
 install(FILES LICENSE DESTINATION share/licenses/gibc)
 install(FILES lib/CLI11/LICENSE DESTINATION share/licenses/gibc/CLI11)

@@ -1,0 +1,576 @@
+#include "runtime.h"
+
+#include "utils/utf8.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+extern "C" [[noreturn]] void gib_panic(int32_t code);
+
+namespace
+{
+  enum Kind
+  {
+    I32,
+    U32,
+    I64,
+    F64,
+    Bool,
+    Char,
+    Str,
+    Unit,
+    List,
+    Dict,
+    Tuple,
+    Record,
+    Struct,
+    Enum
+  };
+  struct Object
+  {
+    int kind;
+    int64_t integer = 0;
+    double real = 0;
+    int64_t tag = 0;
+    std::string bytes;
+    std::vector<Object *> fields;
+    std::vector<std::pair<Object *, Object *>> entries;
+    int32_t active = 0;
+  };
+
+  std::vector<std::unique_ptr<Object>> objects;
+
+  template <class F> auto boundary(F function) -> decltype(function())
+  {
+    try
+    {
+      return function();
+    }
+    catch (...)
+    {
+      gib_panic(8);
+    }
+  }
+
+  Object *object(void *value)
+  {
+    return static_cast<Object *>(value);
+  }
+  Object *make(int kind)
+  {
+    auto value = std::make_unique<Object>();
+    value->kind = kind;
+    auto *result = value.get();
+    objects.push_back(std::move(value));
+    return result;
+  }
+  Object *integer(int64_t value, int kind = I32)
+  {
+    auto *result = make(kind);
+    result->integer = value;
+    return result;
+  }
+  Object *string(std::string bytes)
+  {
+    auto *result = make(Str);
+    result->bytes = std::move(bytes);
+    return result;
+  }
+  std::vector<char32_t> scalars(const std::string &bytes)
+  {
+    std::vector<char32_t> result;
+    auto text = std::string_view(bytes);
+    while (!text.empty())
+    {
+      const auto scalar = gibc::decodeUtf8(text);
+      if (scalar.error)
+        gib_panic(7);
+      result.push_back(scalar.value);
+      text.remove_prefix(scalar.width);
+    }
+    return result;
+  }
+  int32_t length(Object *value)
+  {
+    const auto size = value->kind == Str    ? scalars(value->bytes).size()
+                      : value->kind == Dict ? value->entries.size()
+                                            : value->fields.size();
+    if (size > static_cast<size_t>(INT32_MAX))
+      gib_panic(1);
+    return static_cast<int32_t>(size);
+  }
+  void changing(Object *value)
+  {
+    if (value->active != 0)
+      gib_panic(5);
+  }
+  using Pair = std::pair<Object *, Object *>;
+  bool equal(Object *a, Object *b, bool key, std::set<Pair> &seen)
+  {
+    if (a->kind != b->kind)
+      return false;
+    if (a->kind == F64)
+      return a->real == b->real || (key && std::isnan(a->real) && std::isnan(b->real));
+    if (a->kind == Str)
+      return a->bytes == b->bytes;
+    if (a->kind <= Unit)
+      return a->integer == b->integer;
+    if (a->tag != b->tag || a->fields.size() != b->fields.size() || a->entries.size() != b->entries.size())
+      return false;
+    if (!seen.emplace(a, b).second)
+      return true;
+    if (a->kind == Dict)
+    {
+      for (const auto &[ak, av] : a->entries)
+      {
+        bool found = false;
+        for (const auto &[bk, bv] : b->entries)
+        {
+          std::set<Pair> keys;
+          if (!equal(ak, bk, true, keys))
+            continue;
+          if (!equal(av, bv, false, seen))
+            return false;
+          found = true;
+          break;
+        }
+        if (!found)
+          return false;
+      }
+      return true;
+    }
+    for (size_t i = 0; i < a->fields.size(); ++i)
+      if (!equal(a->fields[i], b->fields[i], key, seen))
+        return false;
+    return true;
+  }
+  bool equal(Object *a, Object *b, bool key = false)
+  {
+    std::set<Pair> seen;
+    return equal(a, b, key, seen);
+  }
+  size_t find(Object *dict, Object *key)
+  {
+    for (size_t i = 0; i < dict->entries.size(); ++i)
+      if (equal(dict->entries[i].first, key, true))
+        return i;
+    return dict->entries.size();
+  }
+  size_t index(Object *key, size_t size, bool end = false)
+  {
+    if (key->integer < 0 || static_cast<uint64_t>(key->integer) > size ||
+        (!end && static_cast<uint64_t>(key->integer) == size))
+      gib_panic(3);
+    return static_cast<size_t>(key->integer);
+  }
+  std::string text(Object *value, std::set<Object *> &seen)
+  {
+    switch (value->kind)
+    {
+    case Str:
+      return value->bytes;
+    case Char:
+    {
+      std::string result;
+      gibc::appendUtf8(result, static_cast<char32_t>(value->integer));
+      return result;
+    }
+    case Bool:
+      return value->integer ? "true" : "false";
+    case Unit:
+      return "()";
+    case F64:
+    {
+      std::ostringstream out;
+      out.precision(15);
+      out << value->real;
+      return out.str();
+    }
+    case I32:
+    case U32:
+    case I64:
+      return std::to_string(value->integer);
+    default:
+      break;
+    }
+    if (!seen.insert(value).second)
+      return "...";
+    std::string result = value->kind == List ? "[" : value->kind == Dict ? "{" : "(";
+    if (value->kind == Dict)
+    {
+      for (size_t i = 0; i < value->entries.size(); ++i)
+      {
+        if (i)
+          result += ", ";
+        result += text(value->entries[i].first, seen) + ": " + text(value->entries[i].second, seen);
+      }
+    }
+    else
+      for (size_t i = 0; i < value->fields.size(); ++i)
+      {
+        if (i)
+          result += ", ";
+        result += text(value->fields[i], seen);
+      }
+    result += value->kind == List ? "]" : value->kind == Dict ? "}" : ")";
+    seen.erase(value);
+    return result;
+  }
+  std::string text(Object *value)
+  {
+    std::set<Object *> seen;
+    return text(value, seen);
+  }
+}
+
+extern "C"
+{
+  void *gib_rt_integer(int64_t value, int32_t kind)
+  {
+    return boundary(
+      [&]
+      {
+        return integer(value, kind);
+      });
+  }
+  void *gib_rt_float(double value)
+  {
+    return boundary(
+      [&]
+      {
+        auto *result = make(F64);
+        result->real = value;
+        return result;
+      });
+  }
+  int64_t gib_rt_uninteger(void *value)
+  {
+    return object(value)->integer;
+  }
+  double gib_rt_unfloat(void *value)
+  {
+    return object(value)->real;
+  }
+  void *gib_rt_string(const char *bytes, int64_t size)
+  {
+    return boundary(
+      [&]
+      {
+        return string(std::string(bytes, static_cast<size_t>(size)));
+      });
+  }
+  void *gib_rt_object(int32_t kind, int64_t tag, int32_t fields)
+  {
+    return boundary(
+      [&]
+      {
+        auto *result = make(kind);
+        result->tag = tag;
+        result->fields.resize(fields);
+        return result;
+      });
+  }
+  void *gib_rt_field(void *value, int32_t i)
+  {
+    return object(value)->fields.at(static_cast<size_t>(i));
+  }
+  void gib_rt_field_set(void *value, int32_t i, void *field)
+  {
+    object(value)->fields.at(static_cast<size_t>(i)) = object(field);
+  }
+  int64_t gib_rt_tag(void *value)
+  {
+    return object(value)->tag;
+  }
+  int32_t gib_rt_length(void *value)
+  {
+    return boundary(
+      [&]
+      {
+        return length(object(value));
+      });
+  }
+  void *gib_rt_get(void *value, void *key)
+  {
+    return boundary(
+      [&]() -> Object *
+      {
+        auto *v = object(value);
+        auto *k = object(key);
+        if (v->kind == Dict)
+        {
+          const auto i = find(v, k);
+          if (i == v->entries.size())
+            gib_panic(4);
+          return v->entries[i].second;
+        }
+        if (v->kind == Str)
+        {
+          const auto chars = scalars(v->bytes);
+          return integer(chars[index(k, chars.size())], Char);
+        }
+        return v->fields[index(k, v->fields.size())];
+      });
+  }
+  void gib_rt_set(void *value, void *key, void *item)
+  {
+    boundary(
+      [&]
+      {
+        auto *v = object(value);
+        auto *k = object(key);
+        if (v->kind == Dict)
+        {
+          const auto i = find(v, k);
+          if (i != v->entries.size())
+            v->entries[i].second = object(item);
+          else
+          {
+            changing(v);
+            v->entries.emplace_back(k, object(item));
+          }
+        }
+        else
+          v->fields[index(k, v->fields.size())] = object(item);
+      });
+  }
+  uint8_t gib_rt_equal(void *left, void *right)
+  {
+    return boundary(
+      [&]
+      {
+        return static_cast<uint8_t>(equal(object(left), object(right)));
+      });
+  }
+  void gib_rt_iter_begin(void *value)
+  {
+    auto *v = object(value);
+    if (v->kind == List || v->kind == Dict)
+    {
+      if (v->active == INT32_MAX)
+        gib_panic(1);
+      ++v->active;
+    }
+  }
+  void gib_rt_iter_end(void *value)
+  {
+    auto *v = object(value);
+    if (v->kind == List || v->kind == Dict)
+      --v->active;
+  }
+  void *gib_rt_iter_get(void *value, int32_t i)
+  {
+    return boundary(
+      [&]() -> Object *
+      {
+        auto *v = object(value);
+        if (v->kind != Dict)
+          return object(gib_rt_get(v, integer(i)));
+        const auto position = index(integer(i), v->entries.size());
+        auto *pair = make(Tuple);
+        pair->fields = {v->entries[position].first, v->entries[position].second};
+        return pair;
+      });
+  }
+  void *gib_rt_method(void *value, int32_t method, void *first, void *second)
+  {
+    return boundary(
+      [&]() -> Object *
+      {
+        auto *v = object(value);
+        auto *a = object(first);
+        auto *b = object(second);
+        switch (method)
+        {
+        case 0:
+          return integer(length(v));
+        case 1:
+        {
+          bool found = false;
+          if (v->kind == Str)
+            found = v->bytes.find(a->bytes) != std::string::npos;
+          else if (v->kind == Dict)
+            found = find(v, a) != v->entries.size();
+          else
+            for (auto *item : v->fields)
+              if (equal(item, a))
+              {
+                found = true;
+                break;
+              }
+          return integer(found, Bool);
+        }
+        case 2:
+        {
+          auto *result = make(List);
+          if (a->bytes.empty())
+          {
+            for (auto c : scalars(v->bytes))
+            {
+              std::string s;
+              gibc::appendUtf8(s, c);
+              result->fields.push_back(string(s));
+            }
+            return result;
+          }
+          size_t start = 0;
+          for (;;)
+          {
+            const auto end = v->bytes.find(a->bytes, start);
+            result->fields.push_back(string(v->bytes.substr(start, end == std::string::npos ? end : end - start)));
+            if (end == std::string::npos)
+              break;
+            start = end + a->bytes.size();
+          }
+          return result;
+        }
+        case 3:
+          changing(v);
+          v->fields.push_back(a);
+          return integer(0, Unit);
+        case 4:
+        {
+          changing(v);
+          if (v->fields.empty())
+            gib_panic(3);
+          auto *result = v->fields.back();
+          v->fields.pop_back();
+          return result;
+        }
+        case 5:
+        {
+          const auto i = index(a, v->fields.size(), true);
+          changing(v);
+          v->fields.insert(v->fields.begin() + i, b);
+          return integer(0, Unit);
+        }
+        case 6:
+        {
+          if (v->kind == Dict)
+          {
+            const auto i = find(v, a);
+            if (i != v->entries.size())
+            {
+              changing(v);
+              v->entries.erase(v->entries.begin() + i);
+            }
+            return integer(0, Unit);
+          }
+          const auto i = index(a, v->fields.size());
+          changing(v);
+          auto *result = v->fields[i];
+          v->fields.erase(v->fields.begin() + i);
+          return result;
+        }
+        case 7:
+        {
+          auto *copy = make(v->kind);
+          copy->fields = v->fields;
+          copy->entries = v->entries;
+          return copy;
+        }
+        case 8:
+        case 9:
+        {
+          auto *result = make(List);
+          for (auto entry : v->entries)
+            result->fields.push_back(method == 8 ? entry.first : entry.second);
+          return result;
+        }
+        case 10:
+          return string(text(v));
+        default:
+        {
+          auto *result = make(F64);
+          switch (method)
+          {
+          case 11:
+            result->real = std::sqrt(v->real);
+            break;
+          case 12:
+            result->real = std::fabs(v->real);
+            break;
+          case 13:
+            result->real = std::floor(v->real);
+            break;
+          case 14:
+            result->real = std::ceil(v->real);
+            break;
+          case 15:
+            result->real = std::pow(v->real, a->real);
+            break;
+          default:
+            gib_panic(8);
+          }
+          return result;
+        }
+        }
+      });
+  }
+  void *gib_rt_range(int64_t first, int64_t last, int64_t step, int32_t kind, uint8_t inclusive)
+  {
+    return boundary(
+      [&]
+      {
+        if (step == 0)
+          gib_panic(6);
+        const int64_t maximum = kind == I64 ? INT64_MAX : kind == U32 ? UINT32_MAX : INT32_MAX;
+        const int64_t minimum = kind == I64 ? INT64_MIN : kind == U32 ? 0 : INT32_MIN;
+        auto *result = make(List);
+        auto current = first;
+        while (step > 0 ? (inclusive ? current <= last : current < last)
+                        : (inclusive ? current >= last : current > last))
+        {
+          result->fields.push_back(integer(current, kind));
+          if (current == last || (step > 0 ? current > maximum - step : current < minimum - step))
+            break;
+          current += step;
+        }
+        return result;
+      });
+  }
+  void gib_rt_print(void *format, void *arguments, uint8_t error)
+  {
+    boundary(
+      [&]
+      {
+        const auto &fmt = object(format)->bytes;
+        const auto &args = object(arguments)->fields;
+        std::string result;
+        size_t argument = 0;
+        for (size_t i = 0; i < fmt.size(); ++i)
+        {
+          if (fmt[i] == '{')
+          {
+            if (i + 1 >= fmt.size() || fmt[i + 1] != '}' || argument == args.size())
+              gib_panic(7);
+            result += text(args[argument++]);
+            ++i;
+          }
+          else if (fmt[i] == '}')
+            gib_panic(7);
+          else
+            result += fmt[i];
+        }
+        if (argument != args.size())
+          gib_panic(7);
+        result += '\n';
+        auto *stream = error ? stderr : stdout;
+        if (std::fwrite(result.data(), 1, result.size(), stream) != result.size())
+          gib_panic(9);
+      });
+  }
+  void gib_rt_shutdown(void)
+  {
+    objects.clear();
+  }
+}
