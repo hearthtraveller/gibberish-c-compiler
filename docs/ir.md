@@ -4,7 +4,7 @@
 
 GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查和语言语义的展开由 GibCC 负责，优化与机器码生成交给 LLVM，最后链接 Gibberish 运行时生成可执行程序。不维护另一套自定义指令集或 IR 解释器。
 
-当前 `--ir` 覆盖 M1.1 至 M6.1 的 17 个功能里程碑，以及 M7.1 的运行期回收场景，包括函数与控制流、字符串与容器、记录与结构体、方法、枚举和模式匹配。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
+当前 `--ir` 覆盖 M1.1 至 M6.1 的 17 个功能里程碑，以及 M7.1 的运行期回收与 M8.1 的交互输入场景，包括函数与控制流、字符串与容器、记录与结构体、方法、枚举和模式匹配。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
 
 ## 类型与表示
 
@@ -67,6 +67,7 @@ GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查
 - 容器内容比较不能变成指针比较；递归比较带已访问对象对的集合。字典键的 NaN 与正负零等价规则与普通浮点比较分别处理。
 - 列表、字典维护活跃遍历计数，改变长度或键集合前检查；退出路径按[遍历规则](lowering.md#遍历期间的修改检查)配对结束遍历。
 - `print` / `error` 接收保留类型信息的参数，在调用路径上校验格式，写入相应输出流后正常返回。一般格式化调用不直接等同于 C 的 `printf`。
+- `input` 调用 `gib_rt_input(prompt)`；提示为空句柄表示无提示。运行时返回装箱的 `(bool, str)`，生成器解箱为原生 LLVM 聚合值并保留字符串根。正常 EOF 不是运行时错误。
 - 堆对象生命周期由 Gibberish 运行时管理，返回后仍被引用的对象不能放在当前函数栈上。标记清扫回收器按根追踪共享和循环引用。
 
 当前 [runtime/runtime.h](../runtime/runtime.h) 定义 C ABI，[runtime/runtime.cpp](../runtime/runtime.cpp) 用 C++17 实现字符串、容器、格式化、遍历和内容比较。容器与结构体字段使用运行时句柄；标量、元组和记录只在运行时边界装箱、返回后按静态类型解箱，不把 C++ 对象布局暴露给 IR。C++ 分配异常在边界内转换为 `panic`。
@@ -98,7 +99,7 @@ clang --target=x86_64-w64-windows-gnu -O2 m1.opt.ll runtime/panic.c -o m1-opt.ex
 
 在 x86-64 Linux 上可用 `clang -O0 m1.ll runtime/panic.c -o m1` 做本机验证。Clang 会提示用宿主目标覆盖模块的 Windows 目标。此时要从 IR 重新编译，不能链接 Windows 目标文件。
 
-### 编译 M6.1 与验收全部里程碑
+### 编译 M6.1 与验收功能里程碑
 
 完整运行时由 CMake 构建为 `build/libgib_runtime.a`，使用与库一致的 MinGW C++ 工具链链接。在仓库根目录的 PowerShell 中执行：
 
@@ -129,6 +130,35 @@ python scripts/verify_completeness.py
 脚本先以强制回收模式复核 M6，再在普通和强制回收模式下验证新的类型约束、提前返回和字典索引场景。M7.1 反复分配临时字符串与不可达环 20000 次，在普通模式检查安全点的存活对象数不超过 2048，在强制模式检查不超过 200；两种模式均分别执行 `-O0` 与 `-O2`。独立 C ABI 程序检查嵌套根帧、部分构造对象和 10000 个不可达环的实际回收数量。
 
 只复核原有 M6 场景时，也可执行 `python scripts/verify_m6.py --gc-stress`。M7.1 的生成与链接沿用上节命令，将输入换为 `examples/m7.1.gib` 即可。
+
+### 交互式笔记本 M8.1
+
+原 M6.1 保留预置命令；M8.1 从标准输入逐行处理命令，空行跳过，无效命令报告后继续，`quit` 或 EOF 正常退出。笔记仅保存在本次会话，`export` 把 Markdown 写入标准输出。
+
+```powershell
+.\build\gibc.exe --ir .\examples\m8.1.gib |
+    Set-Content -Encoding ascii .\build\m8.ll
+clang++ --target=x86_64-w64-windows-gnu -O2 `
+    .\build\m8.ll .\build\libgib_runtime.a -o .\build\m8.exe
+.\build\m8.exe
+```
+
+```text
+add|学习计划|阅读编译原理|学习,编程
+list
+find|编译
+stats
+export
+quit
+```
+
+使用 `help` 查看完整命令。Windows 控制台通过 [ReadConsoleW](https://learn.microsoft.com/en-us/windows/console/readconsole) 和 [WriteConsoleW](https://learn.microsoft.com/en-us/windows/console/writeconsole) 读写 Unicode，不修改控制台代码页；重定向与管道使用 UTF-8，提示输出会在阻塞读取前刷新。
+
+```powershell
+python scripts/verify_input.py
+```
+
+输入验收覆盖普通和强制回收、`-O0` 和 `-O2`、CR/LF/CRLF、空行与 EOF、最后一行无换行、长行、非法编码及读取失败。分步交互检查在发送输入前已得到输出，M8.1 断言实际笔记状态；Windows 另在独立隐藏控制台中检查中文、emoji 和 Ctrl+Z，不断言展示文案。
 
 ### 复核手写的循环示例
 

@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [EBNF 文法](grammar.md) · [IR 翻译规则](lowering.md)
 
-本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 和 `gibc --ir` 覆盖 M1.1 至 M6.1 的功能里程碑及 M7.1 的回收场景，分别检查静态语义和生成 LLVM IR。生成可执行程序需要[外部工具链及运行时库](ir.md#工具链与验收)。里程碑通过不代表所有语义组合均已实现，实现边界见[开发指南](development.md#语义分析)。
+本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 和 `gibc --ir` 覆盖 M1.1 至 M6.1 的功能里程碑及 M7.1 的回收、M8.1 的交互输入场景，分别检查静态语义和生成 LLVM IR。生成可执行程序需要[外部工具链及运行时库](ir.md#工具链与验收)。里程碑通过不代表所有语义组合均已实现，实现边界见[开发指南](development.md#语义分析)。
 
 ## 第一个程序
 
@@ -1196,6 +1196,22 @@ let same = match (3, 5) {
 ```
 
 ## 内建函数与方法
+
+`input()` 或 `input(prompt: str)` 从标准输入读取一行，返回 `(bool, str)`。读到一行时返回 `(true, 内容)`，包括内容为空的空行；正常输入结束返回 `(false, "")`。末尾没有换行的最后一行仍返回成功。行结束符 LF、CRLF、CR 被去掉，其他空白和内嵌 NUL 保留。
+
+可选提示文字原样输出，不添加换行，不解释 `{}`，并在等待输入前刷新标准输出。输入为 Unicode 文本：Windows 控制台使用宽字符接口，管道和重定向输入按 UTF-8 解码。非法编码和读取失败触发 `panic`。Windows 控制台可用 Ctrl+Z 再回车结束输入；文件或管道关闭时也会正常结束。
+
+```rust
+fn main() {
+    loop {
+        let (has_line, line) = input("> ");
+        if !has_line || line == "quit" { break; }
+        print("收到：{}", line);
+    }
+}
+```
+
+`input` 与 `print`、`error` 使用普通调用语法，不能定义同名顶层函数。交互式笔记本见 [M8.1](../examples/m8.1.gib)，原 [M6.1](../examples/m6.1.gib) 保留预置命令以便独立演示。
 
 `print()` 写入标准输出，`error()` 写入标准错误。两者使用普通函数调用语法，输出后换行，正常返回 `()`。调用 `error()` 本身不会终止程序。
 

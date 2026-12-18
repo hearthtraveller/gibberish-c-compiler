@@ -222,7 +222,7 @@ QualifiedPath ::= Ident "::" Ident
 Literal     ::= IntLit | FloatLit | StringLit | CharLit | BoolLit
 ```
 
-内建输出函数 [`print` 和 `error`](language.md#内建函数与方法) 的名字按 `Ident` 扫描，调用复用 `Path` 和 `PostfixOp`。格式串与实参是否匹配由运行时检查，格式错误在执行该调用时触发 `panic`。
+内建函数 [`input`、`print` 和 `error`](language.md#内建函数与方法) 的名字按 `Ident` 扫描，调用复用 `Path` 和 `PostfixOp`。`input` 接受零个参数或一个 `str` 提示参数，返回 `(bool, str)`。输出格式串与实参是否匹配由运行时检查，格式错误在执行该调用时触发 `panic`；输入提示不解释格式占位符。
 
 ## 模式
 

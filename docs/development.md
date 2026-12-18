@@ -116,7 +116,7 @@ gibc::ast::Program example()
 
 在 M6 基础上，类型预览先汇集同一表达式内的结构约束，再补入整数字面量的默认类型，支持空容器、条件与匹配分支、嵌套元组/记录、块内绑定和方法结果之间的局部推断。预览不分配符号、不修改 AST；实际检查使用同一份内建方法签名规则。先前声明不会从后续语句反推类型，无法确定类型的表达式在进入 IR 前拒绝。提前退出路径不参与正常结果类型合并，不可达 break 不计作循环出口。
 
-新增 M7.1 验收运行期对象回收。当前仍以规范中的局部上下文推断为范围，不引入跨函数签名推断；对象管理与容器性能边界见[运行时说明](ir.md#运行时支持)。输入、文件持久化、模块系统、泛型函数和并发未在本阶段引入。
+M7.1 验收运行期对象回收，M8.1 通过内建 `input()` 驱动完整笔记命令循环。输入返回 `(bool, str)`，空行与 EOF 分别处理；M6.1 保留原有预置命令。当前仍以规范中的局部上下文推断为范围，不引入跨函数签名推断；对象管理与容器性能边界见[运行时说明](ir.md#运行时支持)。文件持久化、模块系统、泛型函数和并发未在本阶段引入。
 
 在前端示例的基础上引入 [analyzer.hpp](../include/semantic/analyzer.hpp)，即可检查解析结果。
 
@@ -164,6 +164,7 @@ const auto model = gibc::semantic::analyze(program);
 | [ast](../include/ast/) | `ast.hpp`、`node.hpp`、`visitor.hpp`、`printer.hpp`、`printer.cpp` | 定义带源码位置的节点，打印语法树 |
 | [semantic](../src/semantic/) | `analyzer.cpp`、`expression.cpp`、`inference.cpp`、`statement.cpp`、`type.cpp`、`symbol_table.cpp`、`model.hpp` | 管理作用域、结构约束与类型预览，检查函数、表达式、赋值、模式和控制流 |
 | [ir](../src/ir/) | [generator.hpp](../include/ir/generator.hpp)、`generator.cpp`、`statement.cpp`、`expression.cpp` | 生成 LLVM IR 文本，管理栈槽、基本块、溢出检查和平台入口 |
+| [runtime](../runtime/) | `runtime.h/.cpp`、`io.hpp/.cpp`、`panic.c` | 实现 C ABI、对象管理、容器和标准流；Windows 控制台使用 Unicode 宽字符接口，管道使用 UTF-8 |
 
 ### 构建与运行
 
