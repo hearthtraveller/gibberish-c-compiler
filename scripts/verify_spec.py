@@ -103,12 +103,22 @@ VALID = {
                 E::Pair(n,_)=>n,E::Named |name|=>name.len(),E::Empty |:|=>1};} verify(total==11);
             let nested=|pos:|x:1,y:2|,|;let |pos:|x,y|,|=nested;verify(x+y==3);}
     ''',
+    "trailing_commas": '''
+        struct S{x:i32,}
+        enum E{Value(i32,),Named |x:i32,|,}
+        impl S{fn add(self,n:i32,)->i32{self.x+n}}
+        fn identity(n:i32,)->i32{n}
+        fn main(){let s=S{x:1,};let e=E::Named |x:2,|;
+            let n=match e {E::Named |x,|=>x,_=>0,};verify(s.add(identity(n,),)==3);
+            let xs:list<i32,>=[1,2,];let d:dict<i32,str,>={1:"a",};verify(xs.len()==2 && d[1]=="a");}
+    ''',
     "shallow_values": '''
         enum E{Items(list<i32>,)}
         fn main(){let xs=[1];let pair=(xs,);let record=|items:xs|;let e=E::Items(xs,);
             pair.0.push(2);record.items[0]=3;let E::Items(items,)=e;items.push(4);verify(xs==[3,2,4]);
             let d={1:xs};let keys=d.keys();let vals=d.values();d[2]=[9];vals[0].push(5);
-            verify(keys==[1] && vals.len()==1 && d[1]==[3,2,4,5]);let clone=d.clone();clone.remove(1);verify(d.len()==2);}
+            verify(keys==[1] && vals.len()==1 && d[1]==[3,2,4,5]);vals[0]=[0];verify(d[1]==[3,2,4,5]);
+            let clone=d.clone();clone.remove(1);verify(d.len()==2);}
     ''',
     "live_iteration": '''
         fn main(){let xs=[1,2,3];var sum=0;for x in xs {if x==1 {xs[1]=9;}sum+=x;}verify(sum==13);
@@ -188,6 +198,7 @@ PANICS = {
 }
 
 INVALID = {
+    "ternary": 'fn main(){let x=true?1:2;}',
     "method_missing_receiver": 'struct S{x:i32} impl S{fn get(self)->i32{self.x}} fn main(){S::get();}',
     "method_receiver_type": 'struct S{x:i32} impl S{fn get(self)->i32{self.x}} fn main(){S::get(1);}',
     "associated_dot": 'struct S{x:i32} impl S{fn create()->S{S{x:0}}} fn main(){let s=S{x:1};s.create();}',
@@ -225,32 +236,42 @@ INVALID = {
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler",type=Path,default=base.ROOT/"build/gibc.exe")
-    parser.add_argument("--runtime",type=Path,default=base.ROOT/"build/libgib_runtime.a")
-    parser.add_argument("--work",type=Path,default=base.ROOT/".cache/spec-acceptance")
-    parser.add_argument("--all",action="store_true",help="同时运行既有阶段、输入与回收验收")
-    args=parser.parse_args()
-    compiler,runtime,work=args.compiler.resolve(),args.runtime.resolve(),args.work.resolve()
-    work.mkdir(parents=True,exist_ok=True)
-    normal=dict(os.environ);normal.pop("GIB_GC_STRESS",None)
-    for mode,environment in (("normal",normal),("stress",{**normal,"GIB_GC_STRESS":"1"})):
-        target=work/mode;target.mkdir(exist_ok=True)
-        for name,source in VALID.items():
-            base.execute(name,base.VERIFY+source,compiler,runtime,target,environment=environment)
-        for name,source in PANICS.items():
-            base.execute(name,source,compiler,runtime,target,expected=1,environment=environment)
-        print(f"通过 {mode}：{len(VALID)} 个语义组合、{len(PANICS)} 个错误路径",flush=True)
-    for name,source in INVALID.items():
-        path=work/f"invalid_{name}.gib";path.write_text(source,encoding="utf-8")
-        for flag in ("--check","--ir"):
-            result=subprocess.run([str(compiler),flag,str(path)],capture_output=True,timeout=10)
-            if result.returncode==0 or result.stdout:raise RuntimeError(f"规范错误 {name}/{flag} 未被拒绝或发布了输出")
-    print(f"通过 {len(INVALID)} 个静态拒绝场景。",flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=base.ROOT / "build/gibc.exe")
+    parser.add_argument("--runtime", type=Path, default=base.ROOT / "build/libgib_runtime.a")
+    parser.add_argument("--work", type=Path, default=base.ROOT / ".cache/spec-acceptance")
+    parser.add_argument("--all", action="store_true", help="同时运行既有阶段、输入与回收验收")
+    args = parser.parse_args()
+    compiler, runtime, work = args.compiler.resolve(), args.runtime.resolve(), args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    normal = dict(os.environ)
+    normal.pop("GIB_GC_STRESS", None)
+    for mode, environment in (("normal", normal), ("stress", {**normal, "GIB_GC_STRESS": "1"})):
+        target = work / mode
+        target.mkdir(exist_ok=True)
+        for name, source in VALID.items():
+            base.execute(name, base.VERIFY + source, compiler, runtime, target, environment=environment)
+        for name, source in PANICS.items():
+            base.execute(name, source, compiler, runtime, target, expected=1, environment=environment)
+        print(f"通过 {mode}：{len(VALID)} 个语义组合、{len(PANICS)} 个错误路径", flush=True)
+    for name, source in INVALID.items():
+        path = work / f"invalid_{name}.gib"
+        path.write_text(source, encoding="utf-8")
+        for flag in ("--check", "--ir"):
+            result = subprocess.run([str(compiler), flag, str(path)], capture_output=True, timeout=10)
+            if result.returncode == 0 or result.stdout:
+                raise RuntimeError(f"规范错误 {name}/{flag} 未被拒绝或发布了输出")
+    print(f"通过 {len(INVALID)} 个静态拒绝场景。", flush=True)
     if args.all:
-        for script in ("verify_completeness.py","verify_input.py"):
-            result=subprocess.run([sys.executable,str(base.ROOT/"scripts"/script),"--compiler",str(compiler),"--runtime",str(runtime),"--work",str(work/script.removesuffix('.py'))],cwd=base.ROOT)
-            if result.returncode:raise RuntimeError(f"既有验收 {script} 失败")
+        for script in ("verify_completeness.py", "verify_input.py"):
+            result = subprocess.run([
+                sys.executable, str(base.ROOT / "scripts" / script),
+                "--compiler", str(compiler), "--runtime", str(runtime),
+                "--work", str(work / script.removesuffix(".py")),
+            ], cwd=base.ROOT)
+            if result.returncode:
+                raise RuntimeError(f"既有验收 {script} 失败")
 
 
-if __name__=="__main__":main()
+if __name__ == "__main__":
+    main()

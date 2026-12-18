@@ -116,6 +116,8 @@ gibc::ast::Program example()
 
 在 M6 基础上，类型预览先汇集同一表达式内的结构约束，再补入整数字面量的默认类型，支持空容器、条件与匹配分支、嵌套元组/记录、块内绑定和方法结果之间的局部推断。预览不分配符号、不修改 AST；实际检查使用同一份内建方法签名规则。先前声明不会从后续语句反推类型，无法确定类型的表达式在进入 IR 前拒绝。提前退出路径不参与正常结果类型合并，不可达 break 不计作循环出口。
 
+[控制流预览](../src/semantic/flow.cpp) 独立缓存节点的正常结束、break 和 continue 状态，严格表达式按实际求值顺序合并，循环消费自身的控制转移。类型预览先查询该摘要，因此声明初始化、赋值和嵌套构造中的退出同样能排除不可达尾值。方法的点调用与 `类型::方法(接收者, 参数)` 共用已登记的签名和实现。
+
 M7.1 验收运行期对象回收，M8.1 通过内建 `input()` 驱动完整笔记命令循环。输入返回 `(bool, str)`，空行与 EOF 分别处理；M6.1 保留原有预置命令。当前仍以规范中的局部上下文推断为范围，不引入跨函数签名推断；对象管理与容器性能边界见[运行时说明](ir.md#运行时支持)。文件持久化、模块系统、泛型函数和并发未在本阶段引入。
 
 在前端示例的基础上引入 [analyzer.hpp](../include/semantic/analyzer.hpp)，即可检查解析结果。
@@ -129,7 +131,7 @@ const auto model = gibc::semantic::analyze(program);
 
 名字从当前作用域逐层向外查找，同层不得重复声明。先检查初始化式，再登记新绑定，因此 `let x = x;` 不能引用它自己。作用域退出后不复用符号编号，符号引用和指针不能在其所属作用域退出后继续使用。
 
-分析成功后，函数名与绑定名的 `Name::symbol` 保存声明编号，变量引用的 `VariableExpr::name.symbol` 指向相应声明，`Expr::inferredType` 保存表达式的静态类型。后续阶段只消费成功分析的 AST。分析失败时已写入的部分结果不保证完整。
+分析成功后，函数名与绑定名的 `Name::symbol` 保存声明编号，变量引用的 `VariableExpr::name.symbol` 指向相应声明，`Expr::inferredType` 保存表达式已知的值类型。表达式和语句的 `alwaysExits` 分别记录是否不能正常结束；已知值类型仍可用于检查提前退出表达式外层的字段、调用、模式及赋值目标。IR 根据退出标记终结不可达出口，不继续生成尾表达式。后续阶段只消费成功分析的 AST。分析失败时已写入的部分结果不保证完整。
 
 ### LLVM IR 生成
 
@@ -162,7 +164,7 @@ const auto model = gibc::semantic::analyze(program);
 | [parser](../src/parser/) | `parser_expression.cpp` | 按优先级、一元、后缀和基本表达式组织完整的表达式解析流程 |
 | [parser](../src/parser/) | `parser_literal.cpp`、`parser_pattern.cpp` | 解码字面量和元组下标，解析模式 |
 | [ast](../include/ast/) | `ast.hpp`、`node.hpp`、`visitor.hpp`、`printer.hpp`、`printer.cpp` | 定义带源码位置的节点，打印语法树 |
-| [semantic](../src/semantic/) | `analyzer.cpp`、`expression.cpp`、`inference.cpp`、`statement.cpp`、`type.cpp`、`symbol_table.cpp`、`model.hpp` | 管理作用域、结构约束与类型预览，检查函数、表达式、赋值、模式和控制流 |
+| [semantic](../src/semantic/) | `analyzer.cpp`、`expression.cpp`、`inference.cpp`、`flow.cpp`、`statement.cpp`、`type.cpp`、`symbol_table.cpp`、`model.hpp` | 管理作用域、结构约束、类型及控制流预览，检查函数、表达式、赋值、模式和控制流 |
 | [ir](../src/ir/) | [generator.hpp](../include/ir/generator.hpp)、`generator.cpp`、`statement.cpp`、`expression.cpp` | 生成 LLVM IR 文本，管理栈槽、基本块、溢出检查和平台入口 |
 | [runtime](../runtime/) | `runtime.h/.cpp`、`io.hpp/.cpp`、`panic.c` | 实现 C ABI、对象管理、容器和标准流；Windows 控制台使用 Unicode 宽字符接口，管道使用 UTF-8 |
 
@@ -188,6 +190,7 @@ cmake --build build --config Debug
 3. 已覆盖 M1 至 M6 的名称、类型和可变性检查。声明和迭代循环要求不可失败模式，`match` 不做穷尽性检查，运行时未匹配则 `panic`。
 4. 已为 17 个里程碑直接生成 [LLVM IR](ir.md)。使用 `llvm-as`、verifier 和 `mem2reg` 检查、提升模块。
 5. 使用 `python scripts/verify_completeness.py` 复核 M6、M7.1、回收根、类型组合及错误路径；也可用 `python scripts/verify_m6.py` 单独运行 M6 验收。两者均不依赖用户输出文案；命令及运行时限制见[验收说明](ir.md#工具链与验收)。
+6. 使用 `python scripts/verify_spec.py --all` 运行规范组合场景与既有全部验收。59 项决议的实现及验收依据见[设计符合性核对](conformance.md)；第 08 项仍暂缓。
 
 ## 待定设计
 

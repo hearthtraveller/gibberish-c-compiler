@@ -131,6 +131,14 @@ python scripts/verify_completeness.py
 
 只复核原有 M6 场景时，也可执行 `python scripts/verify_m6.py --gc-stress`。M7.1 的生成与链接沿用上节命令，将输入换为 `examples/m7.1.gib` 即可。
 
+### 规范符合性验收
+
+```powershell
+python scripts/verify_spec.py --all
+```
+
+专项覆盖方法限定调用、提前退出与类型推断、模式、值共享、求值顺序等复杂组合，并检查静态拒绝。正常程序与运行时错误均在普通和强制回收、`-O0` 和 `-O2` 下执行；`--all` 继续运行上述语义与回收验收，以及下节的输入验收。逐项范围和限制见[设计符合性核对](conformance.md)。
+
 ### 交互式笔记本 M8.1
 
 原 M6.1 保留预置命令；M8.1 从标准输入逐行处理命令，空行跳过，无效命令报告后继续，`quit` 或 EOF 正常退出。笔记仅保存在本次会话，`export` 把 Markdown 写入标准输出。
