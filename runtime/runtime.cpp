@@ -6,11 +6,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -18,6 +20,7 @@ extern "C" [[noreturn]] void gib_panic(int32_t code);
 
 namespace
 {
+  using KeyIndex = std::unordered_map<size_t, std::vector<size_t>>;
   struct Object
   {
     bool marked = false;
@@ -28,6 +31,7 @@ namespace
     std::string bytes;
     std::vector<Object *> fields;
     std::vector<std::pair<Object *, Object *>> entries;
+    std::unique_ptr<KeyIndex> index;
     int32_t active = 0;
   };
 
@@ -55,6 +59,8 @@ namespace
   {
     auto value = std::make_unique<Object>();
     value->kind = kind;
+    if (kind == GIB_RT_DICT)
+      value->index = std::make_unique<KeyIndex>();
     auto *result = value.get();
     objects.push_back(std::move(value));
     return result;
@@ -100,6 +106,41 @@ namespace
       gib_panic(5);
   }
   using Pair = std::pair<Object *, Object *>;
+  size_t keyHash(Object *value)
+  {
+    size_t seed = static_cast<size_t>(value->kind);
+    auto combine = [&](size_t item)
+    {
+      seed ^= item + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    };
+    if (value->kind == GIB_RT_F64)
+    {
+      uint64_t bits = 0;
+      if (std::isnan(value->real))
+        bits = 0x7ff8000000000000ULL;
+      else if (value->real != 0)
+        std::memcpy(&bits, &value->real, sizeof bits);
+      combine(std::hash<uint64_t>{}(bits));
+    }
+    else if (value->kind == GIB_RT_STR)
+      combine(std::hash<std::string>{}(value->bytes));
+    else if (value->kind <= GIB_RT_UNIT)
+      combine(std::hash<int64_t>{}(value->integer));
+    else
+    {
+      combine(std::hash<int64_t>{}(value->tag));
+      for (auto *field : value->fields)
+        combine(keyHash(field));
+    }
+    return seed;
+  }
+  void rebuildIndex(Object *dict)
+  {
+    dict->index->clear();
+    for (size_t i = 0; i < dict->entries.size(); ++i)
+      (*dict->index)[keyHash(dict->entries[i].first)].push_back(i);
+  }
+  size_t find(Object *dict, Object *key);
   bool equal(Object *a, Object *b, bool key, std::set<Pair> &seen)
   {
     if (a->kind != b->kind)
@@ -118,18 +159,8 @@ namespace
     {
       for (const auto &[ak, av] : a->entries)
       {
-        bool found = false;
-        for (const auto &[bk, bv] : b->entries)
-        {
-          std::set<Pair> keys;
-          if (!equal(ak, bk, true, keys))
-            continue;
-          if (!equal(av, bv, false, seen))
-            return false;
-          found = true;
-          break;
-        }
-        if (!found)
+        const auto position = find(b, ak);
+        if (position == b->entries.size() || !equal(av, b->entries[position].second, false, seen))
           return false;
       }
       return true;
@@ -146,9 +177,11 @@ namespace
   }
   size_t find(Object *dict, Object *key)
   {
-    for (size_t i = 0; i < dict->entries.size(); ++i)
-      if (equal(dict->entries[i].first, key, true))
-        return i;
+    const auto bucket = dict->index->find(keyHash(key));
+    if (bucket != dict->index->end())
+      for (const auto i : bucket->second)
+        if (equal(dict->entries[i].first, key, true))
+          return i;
     return dict->entries.size();
   }
   size_t index(Object *key, size_t size, bool end = false)
@@ -436,6 +469,7 @@ extern "C"
           {
             changing(v);
             v->entries.emplace_back(k, object(item));
+            (*v->index)[keyHash(k)].push_back(v->entries.size() - 1);
           }
         }
         else
@@ -561,6 +595,7 @@ extern "C"
             {
               changing(v);
               v->entries.erase(v->entries.begin() + i);
+              rebuildIndex(v);
             }
             return integer(0, GIB_RT_UNIT);
           }
@@ -575,6 +610,8 @@ extern "C"
           auto *copy = make(v->kind);
           copy->fields = v->fields;
           copy->entries = v->entries;
+          if (v->index)
+            *copy->index = *v->index;
           return copy;
         }
         case GIB_RT_KEYS:
