@@ -4,7 +4,7 @@
 
 GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查和语言语义的展开由 GibCC 负责，优化与机器码生成交给 LLVM，最后链接 Gibberish 运行时生成可执行程序。不维护另一套自定义指令集或 IR 解释器。
 
-当前 `--ir` 支持 [M1.1](mvp.md) 的局部整数绑定和加减乘，后续里程碑按本文约定扩展。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为初始验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
+当前 `--ir` 覆盖 M1.1 至 M6.1 的 17 个里程碑，包括函数与控制流、字符串与容器、记录与结构体、方法、枚举和模式匹配。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
 
 ## 类型与表示
 
@@ -19,7 +19,7 @@ GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查
 | 元组、记录                     | 按静态字段类型组成的 LLVM 聚合值 | 用 `insertvalue` 构造，`extractvalue` 读取；成员中的对象引用保持共享 |
 | `str`、`list<T>`、`dict<K, V>` | 运行时对象的 `ptr`               | 前端仍保留完整类型；运行时操作需要相应元素与键的类型信息             |
 | 普通结构体                     | 指向可变对象的 `ptr`             | 赋值和传参共享对象；字段布局由编译器与分配接口共同约定               |
-| 枚举                           | 标签和对应变体载荷               | 具体布局在枚举里程碑确定；只在标签匹配后读取相应载荷                 |
+| 枚举                           | 不可变运行时对象的 `ptr`          | 对象保存标签和装箱字段；只在标签匹配后读取相应载荷                 |
 
 不把全部值统一成 8 字节槽。局部变量按实际 LLVM 类型分配；对象大小、对齐和指针宽度服从目标平台的数据布局。`ptr` 不携带语言类型，不能因为两个值都是 `ptr` 就允许互相赋值或调用同一容器操作。
 
@@ -59,7 +59,7 @@ GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查
 
 运行时可以用 C/C++ 实现，对外采用明确的 C ABI。接口使用固定宽度整数、指针及显式长度；跨边界的布尔值可约定为 `uint8_t`，由前端在 `i1` 与 `i8` 间转换。不直接暴露 STL 对象、C++ 异常或未经 ABI 展开的 LLVM 聚合值。下面的完整示例只使用 `i32` 参数和 `void` 返回值。
 
-后续里程碑必须保留以下行为：
+运行时接口须保持以下行为：
 
 - 字符串长度、索引和遍历按 Unicode 标量值，而非 UTF-8 字节；拼接、查找、分割和转换由运行时实现。
 - 列表越界、空列表弹出、字典缺键和未命中的 `match` 调用 `panic`。
@@ -67,9 +67,13 @@ GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查
 - 容器内容比较不能变成指针比较；递归比较带已访问对象对的集合。字典键的 NaN 与正负零等价规则与普通浮点比较分别处理。
 - 列表、字典维护活跃遍历计数，改变长度或键集合前检查；退出路径按[遍历规则](lowering.md#遍历期间的修改检查)配对结束遍历。
 - `print` / `error` 接收保留类型信息的参数，在调用路径上校验格式，写入相应输出流后正常返回。一般格式化调用不直接等同于 C 的 `printf`。
-- 堆对象生命周期由 Gibberish 运行时管理，返回后仍被引用的对象不能放在当前函数栈上。具体回收策略在实现容器前确定，必须考虑共享和循环引用。
+- 堆对象生命周期由 Gibberish 运行时管理，返回后仍被引用的对象不能放在当前函数栈上。当前采用下述进程级区域，后续回收策略仍须考虑共享和循环引用。
 
-当前 [runtime/panic.c](../runtime/panic.c) 提供 C11 函数 `_Noreturn void gib_panic(int32_t code)`。错误码 1 表示整数溢出，函数向标准错误流报告错误并以失败状态退出。其他运行时接口随相应功能实现。
+当前 [runtime/runtime.h](../runtime/runtime.h) 定义 C ABI，[runtime/runtime.cpp](../runtime/runtime.cpp) 用 C++17 实现字符串、容器、格式化、遍历和内容比较。容器与结构体字段使用运行时句柄；标量、元组和记录只在运行时边界装箱、返回后按静态类型解箱，不把 C++ 对象布局暴露给 IR。C++ 分配异常在边界内转换为 `panic`。
+
+字典当前使用顺序条目表并线性查找，保持插入顺序和键等价关系；尚未加入哈希索引。字符串使用 UTF-8，长度与索引按标量值解码。堆对象使用进程级区域，在平台入口正常返回前统一释放，包括共享与循环引用；运行期间不回收不可达对象，长时间运行时内存可能增长，尚未实现追踪式垃圾回收。
+
+[runtime/panic.c](../runtime/panic.c) 提供 C11 函数 `_Noreturn void gib_panic(int32_t code)`。错误码覆盖整数溢出、除零、越界、缺键、遍历修改、零步长、格式错误、分配失败、输出失败、匹配失败和转换越界，均报告到标准错误并失败退出。浮点转整数先截断，非有限值或超出目标范围时 `panic`；转字符额外检查 Unicode 标量有效性。
 
 ## 工具链与验收
 
@@ -90,6 +94,28 @@ clang --target=x86_64-w64-windows-gnu -O2 m1.opt.ll runtime/panic.c -o m1-opt.ex
 
 在 x86-64 Linux 上可用 `clang -O0 m1.ll runtime/panic.c -o m1` 做本机验证。Clang 会提示用宿主目标覆盖模块的 Windows 目标。此时要从 IR 重新编译，不能链接 Windows 目标文件。
 
+### 编译 M6.1 与验收全部里程碑
+
+完整运行时由 CMake 构建为 `build/libgib_runtime.a`，使用与库一致的 MinGW C++ 工具链链接。在仓库根目录的 PowerShell 中执行：
+
+```powershell
+cmake -S . -B build
+cmake --build build --parallel 6
+.\build\gibc.exe --ir .\examples\m6.1.gib |
+    Set-Content -Encoding ascii .\build\m6.ll
+clang++ --target=x86_64-w64-windows-gnu -O2 `
+    .\build\m6.ll .\build\libgib_runtime.a -o .\build\m6.exe
+.\build\m6.exe
+```
+
+使用安装版本时，静态库位于安装前缀的 `lib/`，C ABI 头文件位于 `include/gibc/`。完整模块使用该库链接，不再额外链接 `panic.c`，以免重复定义。
+
+```powershell
+python scripts/verify_m6.py
+```
+
+验收脚本需要 Python、LLVM 的 `llvm-as`、`opt` 和 Clang++。它在 `.cache/m6-acceptance/` 生成验收输入及工具产物，分别以 `-O0` 和 `-O2` 编译运行，断言实际状态和退出码，不匹配用户输出或错误文案，也不把临时变量名称或 IR 排版作为断言。脚本不参与普通构建，不引入测试框架。
+
 ### 复核手写的循环示例
 
 可将[完整示例](lowering.md#完整示例)中的 LLVM 和 C 代码分别保存为 `program.ll` 与 `runtime.c`，在具备 MinGW 链接环境的 LLVM 19.1.x 下执行：
@@ -102,7 +128,7 @@ clang --target=x86_64-w64-windows-gnu -O0 program.ll runtime.c runtime/panic.c -
 clang --target=x86_64-w64-windows-gnu -O2 program.opt.ll runtime.c runtime/panic.c -o program-opt.exe
 ```
 
-两个程序都应输出 `10` 并正常退出。这些命令验证手写的循环与函数调用示例，超出当前 M1.1 的生成范围。需要分开生成目标文件时，可使用 `llc -filetype=obj`，再交给同一目标的 Clang 驱动链接。
+两个程序都应输出 `10` 并正常退出。这些命令验证手写的循环与函数调用参考；生成器输出同等语言行为的模块，但使用完整运行时。需要分开生成目标文件时，可使用 `llc -filetype=obj`，再交给同一目标的 Clang 驱动链接。
 
 `--ir` 在内存中生成完整模块再交给 CLI 输出，诊断写入标准错误，编译失败时不发布残缺模块。Verifier 检查 LLVM 结构与类型正确性，语言结果仍需通过执行里程碑程序验证，不能比较固定临时变量名称或优化后的指令排版。
 

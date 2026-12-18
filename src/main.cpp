@@ -22,8 +22,8 @@ int main(int argc, char **argv)
   OutputOption outputOptions[] = {
     {"--tokens", "Print a token table with source positions (default)", gibc::driver::Output::Tokens},
     {"--ast", "Print the abstract syntax tree", gibc::driver::Output::Ast},
-    {"--check", "Check names and types in the M1.1 subset", gibc::driver::Output::Check},
-    {"--ir", "Emit LLVM IR for the M1.1 subset", gibc::driver::Output::Ir},
+    {"--check", "Check names and types through the M6.1 milestones", gibc::driver::Output::Check},
+    {"--ir", "Emit LLVM IR through the M6.1 milestones", gibc::driver::Output::Ir},
   };
   app.add_option("source", options.sourcePath, "Gibberish source file (.gib)")->required()->check(CLI::ExistingFile);
   auto *outputs = app.add_option_group("Output");
