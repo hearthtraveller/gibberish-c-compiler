@@ -18,6 +18,15 @@ namespace gibc::semantic
     };
     if (auto *name = dynamic_cast<VariableExpr *>(v.callee.get()))
     {
+      if (name->name.text == "input")
+      {
+        if (v.arguments.size() > 1)
+          fail(v.range, "input accepts at most one prompt string");
+        if (!v.arguments.empty())
+          expression(*v.arguments[0], valueType(K::Str));
+        v.resolvedKind = CallExpr::Kind::Input;
+        return valueType(K::Tuple, {valueType(K::Bool), valueType(K::Str)});
+      }
       if (name->name.text == "print" || name->name.text == "error")
       {
         if (v.arguments.empty())

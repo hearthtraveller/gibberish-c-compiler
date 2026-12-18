@@ -67,6 +67,8 @@ extern "C"
   void *gib_rt_iter_get(void *object, int32_t index);
   void *gib_rt_range(int64_t first, int64_t last, int64_t step, int32_t kind, uint8_t inclusive);
   void gib_rt_print(void *format, void *arguments, uint8_t error);
+  // 返回装箱的 (bool, str)，prompt 为空句柄时不显示提示。
+  void *gib_rt_input(void *prompt);
   // 根地址必须在对应帧退出前有效；只有显式安全点可以触发回收。
   int64_t gib_rt_frame_enter(void);
   void gib_rt_root(void **address);

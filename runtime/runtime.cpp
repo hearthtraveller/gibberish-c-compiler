@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "io.hpp"
 
 #include "utils/utf8.hpp"
 
@@ -700,9 +701,19 @@ extern "C"
         if (argument != args.size())
           gib_panic(7);
         result += '\n';
-        auto *stream = error ? stderr : stdout;
-        if (std::fwrite(result.data(), 1, result.size(), stream) != result.size() || std::fflush(stream) != 0)
-          gib_panic(9);
+        gibc::runtime::write(result, error != 0);
+      });
+  }
+  void *gib_rt_input(void *prompt)
+  {
+    return boundary(
+      [&]
+      {
+        gibc::runtime::write(prompt ? std::string_view(object(prompt)->bytes) : std::string_view{});
+        auto [present, line] = gibc::runtime::readLine();
+        auto *result = make(GIB_RT_TUPLE);
+        result->fields = {integer(present, GIB_RT_BOOL), string(std::move(line))};
+        return result;
       });
   }
   void gib_rt_shutdown(void)

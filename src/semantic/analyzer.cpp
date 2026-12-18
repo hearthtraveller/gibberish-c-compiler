@@ -132,7 +132,7 @@ namespace gibc::semantic
       parameters.push_back(type(*param.type));
     auto result = fn.returnType ? type(*fn.returnType) : valueType(K::Unit);
     const auto name = owner ? owner->name + "::" + fn.name.text : fn.name.text;
-    if (name == "print" || name == "error")
+    if (name == "print" || name == "error" || name == "input")
       fail(fn.name.range, "reserved builtin name");
     Name symbolName{name, fn.name.range, {}};
     auto signature = parameters;

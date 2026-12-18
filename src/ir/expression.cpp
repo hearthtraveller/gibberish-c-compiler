@@ -229,6 +229,11 @@ namespace gibc::ir
   Value FunctionEmitter::call(const CallExpr &v)
   {
     const auto t = v.inferredType;
+    if (v.resolvedKind == CallExpr::Kind::Input)
+    {
+      const auto prompt = v.arguments.empty() ? "null" : expression(*v.arguments[0]).name;
+      return unbox(runtime("ptr", "gib_rt_input", {{"ptr", prompt}}), t);
+    }
     if (v.resolvedKind == CallExpr::Kind::Output)
     {
       const auto format = expression(*v.arguments[0]);

@@ -373,6 +373,8 @@ namespace gibc::semantic
       }
       if (!name.empty())
       {
+        if (name == "input")
+          return valueType(K::Tuple, {valueType(K::Bool), valueType(K::Str)});
         if (name == "print" || name == "error")
           return valueType(K::Unit);
         const auto found = model.callableNames.find(name);

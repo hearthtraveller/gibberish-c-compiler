@@ -154,7 +154,8 @@ namespace gibc::ast
       Method,
       Builtin,
       Variant,
-      Output
+      Output,
+      Input
     };
     explicit CallExpr(ExprPtr callee, SourceRange range = {}) : Expr(range), callee(std::move(callee))
     {

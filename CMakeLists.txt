@@ -49,7 +49,7 @@ target_include_directories(gibc_core PRIVATE runtime)
 add_executable(gibc src/main.cpp)
 target_link_libraries(gibc PRIVATE gibc_core CLI11::CLI11)
 
-add_library(gib_runtime STATIC runtime/runtime.cpp runtime/panic.c src/utils/utf8.cpp)
+add_library(gib_runtime STATIC runtime/runtime.cpp runtime/io.cpp runtime/panic.c src/utils/utf8.cpp)
 target_include_directories(gib_runtime PRIVATE include)
 set_target_properties(gib_runtime PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 

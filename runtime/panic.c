@@ -41,6 +41,12 @@ _Noreturn void gib_panic(int32_t code)
   case 11:
     message = "scalar conversion out of range";
     break;
+  case 12:
+    message = "input failed";
+    break;
+  case 13:
+    message = "invalid input encoding";
+    break;
   default:
     message = "unknown error";
     break;
