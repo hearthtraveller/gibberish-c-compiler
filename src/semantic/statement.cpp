@@ -1,7 +1,5 @@
 #include "analyzer_impl.hpp"
 
-#include "runtime.h"
-
 #include <algorithm>
 
 namespace gibc::semantic
@@ -89,85 +87,11 @@ namespace gibc::semantic
       v.resolvedTarget = found->second;
       return fn.result;
     }
-    static const std::map<std::string, int> methods = {
-      {"len", GIB_RT_LEN},   {"contains", GIB_RT_CONTAINS}, {"split", GIB_RT_SPLIT},   {"push", GIB_RT_PUSH},
-      {"pop", GIB_RT_POP},   {"insert", GIB_RT_INSERT},     {"remove", GIB_RT_REMOVE}, {"clone", GIB_RT_CLONE},
-      {"keys", GIB_RT_KEYS}, {"values", GIB_RT_VALUES},     {"to_str", GIB_RT_TO_STR}, {"sqrt", GIB_RT_SQRT},
-      {"abs", GIB_RT_ABS},   {"floor", GIB_RT_FLOOR},       {"ceil", GIB_RT_CEIL},     {"pow", GIB_RT_POW}};
-    const auto found = methods.find(name);
-    if (found == methods.end())
-      fail(v.range, "unknown builtin method");
-    const auto id = found->second;
-    std::vector<TypeRef> params;
-    TypeRef result = valueType(K::Unit);
-    const bool list = receiver->kind == K::List, dict = receiver->kind == K::Dict, str = receiver->kind == K::Str;
-    switch (id)
-    {
-    case GIB_RT_LEN:
-      if (!list && !dict && !str)
-        fail(v.range, "len requires a container or string");
-      result = valueType(K::I32);
-      break;
-    case GIB_RT_CONTAINS:
-      if (!list && !dict && !str)
-        fail(v.range, "contains requires a container or string");
-      params = {str ? valueType(K::Str) : receiver->elements[0]};
-      result = valueType(K::Bool);
-      break;
-    case GIB_RT_SPLIT:
-      if (!str)
-        fail(v.range, "split requires a string");
-      params = {valueType(K::Str)};
-      result = valueType(K::List, {valueType(K::Str)});
-      break;
-    case GIB_RT_PUSH:
-      if (!list)
-        fail(v.range, "push requires a list");
-      params = {receiver->elements[0]};
-      break;
-    case GIB_RT_POP:
-      if (!list)
-        fail(v.range, "pop requires a list");
-      result = receiver->elements[0];
-      break;
-    case GIB_RT_INSERT:
-      if (!list)
-        fail(v.range, "insert requires a list");
-      params = {valueType(K::I32), receiver->elements[0]};
-      break;
-    case GIB_RT_REMOVE:
-      if (!list && !dict)
-        fail(v.range, "remove requires a container");
-      params = {list ? valueType(K::I32) : receiver->elements[0]};
-      if (list)
-        result = receiver->elements[0];
-      break;
-    case GIB_RT_CLONE:
-      if (!list && !dict)
-        fail(v.range, "clone requires a container");
-      result = receiver;
-      break;
-    case GIB_RT_KEYS:
-    case GIB_RT_VALUES:
-      if (!dict)
-        fail(v.range, "keys and values require a dictionary");
-      result = valueType(K::List, {receiver->elements[id == GIB_RT_KEYS ? 0 : 1]});
-      break;
-    case GIB_RT_TO_STR:
-      result = valueType(K::Str);
-      break;
-    default:
-      if (receiver->kind != K::F64)
-        fail(v.range, "math method requires f64");
-      if (id == GIB_RT_POW)
-        params = {valueType(K::F64)};
-      result = receiver;
-      break;
-    }
-    arguments(params);
+    const auto builtin = method(receiver, name, v.range);
+    arguments(builtin.parameters);
     v.resolvedKind = CallExpr::Kind::Builtin;
-    v.resolvedTarget = id;
-    return result;
+    v.resolvedTarget = builtin.id;
+    return builtin.result;
   }
 
   TypeRef Analyzer::target(Expr &expr)
@@ -198,13 +122,17 @@ namespace gibc::semantic
   TypeRef Analyzer::block(Block &body, TypeRef expected)
   {
     symbols.enterScope();
-    bool reachable = true;
+    const auto outerReachable = flowReachable;
+    bool reachable = flowReachable;
     for (auto &stmt : body.statements)
     {
+      flowReachable = reachable;
       const auto fallsThrough = statement(*stmt);
       reachable = reachable && fallsThrough;
     }
-    auto result = body.tail ? expression(*body.tail, expected) : valueType(K::Unit);
+    flowReachable = reachable;
+    auto result = body.tail ? expression(*body.tail, reachable ? expected : TypeRef{}) : valueType(K::Unit);
+    flowReachable = outerReachable;
     symbols.leaveScope();
     return reachable ? result : valueType(K::Never);
   }
@@ -242,11 +170,16 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<WhileStmt *>(&stmt))
     {
-      expression(*v->condition, valueType(K::Bool));
+      const auto condition = expression(*v->condition, valueType(K::Bool));
+      const auto outerReachable = flowReachable;
+      flowReachable = flowReachable && condition->kind != K::Never;
       loopBreaks.push_back(false);
       block(v->body);
+      const bool exits = loopBreaks.back();
       loopBreaks.pop_back();
-      return true;
+      flowReachable = outerReachable;
+      const auto *constant = dynamic_cast<BoolLiteral *>(v->condition.get());
+      return condition->kind != K::Never && (!constant || !constant->value || exits);
     }
     if (auto *v = dynamic_cast<LoopStmt *>(&stmt))
     {
@@ -260,7 +193,9 @@ namespace gibc::semantic
     {
       const auto t = expression(*v->iterable);
       TypeRef element;
-      if (t->kind == K::List)
+      if (t->kind == K::Never)
+        element = t;
+      else if (t->kind == K::List)
         element = t->elements[0];
       else if (t->kind == K::Str)
         element = valueType(K::Char);
@@ -269,19 +204,22 @@ namespace gibc::semantic
       else
         fail(v->range, "value is not iterable");
       symbols.enterScope();
+      const auto outerReachable = flowReachable;
+      flowReachable = flowReachable && t->kind != K::Never;
       std::set<std::string> names;
       pattern(*v->pattern, element, false, false, names);
       loopBreaks.push_back(false);
       block(v->body);
       loopBreaks.pop_back();
       symbols.leaveScope();
-      return true;
+      flowReachable = outerReachable;
+      return t->kind != K::Never;
     }
     if (dynamic_cast<BreakStmt *>(&stmt) || dynamic_cast<ContinueStmt *>(&stmt))
     {
       if (loopBreaks.empty())
         fail(stmt.range, "loop control requires a loop");
-      if (dynamic_cast<BreakStmt *>(&stmt))
+      if (dynamic_cast<BreakStmt *>(&stmt) && flowReachable)
         loopBreaks.back() = true;
       return false;
     }

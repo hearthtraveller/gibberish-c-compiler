@@ -1,0 +1,21 @@
+// M7.1：反复分配临时对象与循环引用，保留跨函数和聚合值中的共享引用。
+// 预期：完成 20000 轮，返回「保留：19999」，原列表仍包含「保留」。
+struct Chain { children: list<Chain> }
+
+fn churn(prefix: str, rounds: i32) -> (str, list<str>) {
+    let saved = [prefix];
+    var last = prefix;
+    var i = 0;
+    while i < rounds {
+        let cycle = Chain { children: [] };
+        cycle.children.push(cycle);
+        last = prefix + "：" + i.to_str();
+        i += 1;
+    }
+    (last, saved)
+}
+
+fn main() {
+    let result = churn("保留", 20000);
+    print("{}，原列表 {}", result.0, result.1[0]);
+}

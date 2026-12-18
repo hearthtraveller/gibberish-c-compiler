@@ -15,8 +15,7 @@ namespace gibc::semantic
 
   void Analyzer::require(const TypeRef &actual, const TypeRef &expected, SourceRange range)
   {
-    if (actual->kind != K::Never && expected && !sameType(actual, expected))
-      fail(range, "expected " + typeName(expected) + ", got " + typeName(actual));
+    constrain(actual, expected, range);
   }
 
   TypeRef Analyzer::merge(TypeRef left, TypeRef right, SourceRange range)
@@ -146,6 +145,7 @@ namespace gibc::semantic
 
   void Analyzer::checkFunction(Function &fn)
   {
+    flowReachable = true;
     returnType = fn.result;
     receiverType = fn.owner;
     symbols.enterScope();

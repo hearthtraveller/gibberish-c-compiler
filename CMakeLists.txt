@@ -22,6 +22,7 @@ add_library(gibc_core STATIC
     src/ast/printer.cpp
     src/semantic/analyzer.cpp
     src/semantic/expression.cpp
+    src/semantic/inference.cpp
     src/semantic/statement.cpp
     src/semantic/type.cpp
     src/semantic/symbol_table.cpp

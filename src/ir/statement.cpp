@@ -178,7 +178,7 @@ namespace gibc::ir
       const auto yes = label(), no = label();
       const auto condition = expression(*branchSyntax.condition);
       if (terminated)
-        return {t, "poison"};
+        break;
       branch(condition.name, yes, no);
       start(yes);
       const auto value = block(branchSyntax.body);
@@ -187,7 +187,7 @@ namespace gibc::ir
       jump(end);
       start(no);
     }
-    if (v.otherwise)
+    if (v.otherwise && !terminated)
     {
       const auto value = block(*v.otherwise);
       if (valued && !terminated)

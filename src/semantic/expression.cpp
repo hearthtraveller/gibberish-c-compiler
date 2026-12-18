@@ -8,78 +8,6 @@ namespace gibc::semantic
   using namespace ast;
   using K = ValueKind;
 
-  TypeRef Analyzer::hint(Expr &expr, bool defaults)
-  {
-    if (auto *v = dynamic_cast<VariableExpr *>(&expr))
-    {
-      const auto *symbol = symbols.lookup(v->name.text);
-      return symbol ? symbol->type : TypeRef{};
-    }
-    if (dynamic_cast<IntegerLiteral *>(&expr))
-      return defaults ? valueType(K::I32) : TypeRef{};
-    if (dynamic_cast<FloatLiteral *>(&expr))
-      return valueType(K::F64);
-    if (dynamic_cast<StringLiteral *>(&expr))
-      return valueType(K::Str);
-    if (dynamic_cast<CharLiteral *>(&expr))
-      return valueType(K::Char);
-    if (dynamic_cast<BoolLiteral *>(&expr))
-      return valueType(K::Bool);
-    if (auto *v = dynamic_cast<ListExpr *>(&expr))
-    {
-      for (auto &item : v->elements)
-        if (auto element = hint(*item, defaults))
-          return valueType(K::List, {element});
-    }
-    if (auto *v = dynamic_cast<TupleExpr *>(&expr))
-    {
-      std::vector<TypeRef> types;
-      for (auto &item : v->elements)
-      {
-        auto t = hint(*item, defaults);
-        if (!t)
-          return {};
-        types.push_back(t);
-      }
-      return valueType(K::Tuple, std::move(types));
-    }
-    if (auto *v = dynamic_cast<CastExpr *>(&expr))
-      return type(*v->target);
-    if (auto *v = dynamic_cast<UnaryExpr *>(&expr))
-      return v->op == UnaryOp::Not ? valueType(K::Bool) : hint(*v->operand, defaults);
-    if (auto *v = dynamic_cast<BinaryExpr *>(&expr))
-    {
-      if (v->op >= BinaryOp::Lt)
-        return valueType(K::Bool);
-      if (auto t = hint(*v->left, false))
-        return t;
-      if (auto t = hint(*v->right, false))
-        return t;
-      return defaults ? hint(*v->left, true) : TypeRef{};
-    }
-    if (auto *v = dynamic_cast<BlockExpr *>(&expr))
-      return v->body.tail ? hint(*v->body.tail, defaults) : TypeRef{};
-    if (auto *v = dynamic_cast<CallExpr *>(&expr))
-    {
-      if (auto *name = dynamic_cast<VariableExpr *>(v->callee.get()))
-      {
-        auto found = model.callableNames.find(name->name.text);
-        if (found != model.callableNames.end())
-          return model.functions.at(found->second).result;
-      }
-    }
-    if (auto *v = dynamic_cast<IfExpr *>(&expr))
-    {
-      for (auto &branch : v->branches)
-        if (branch.body.tail)
-          if (auto t = hint(*branch.body.tail, defaults))
-            return t;
-      if (v->otherwise && v->otherwise->tail)
-        return hint(*v->otherwise->tail, defaults);
-    }
-    return {};
-  }
-
   TypeRef Analyzer::expression(Expr &expr, TypeRef expected)
   {
     auto result = infer(expr, expected);
@@ -95,6 +23,8 @@ namespace gibc::semantic
     if (const auto *v = dynamic_cast<const CallExpr *>(&expr))
       for (const auto &arg : v->arguments)
         stops = stops || exits(arg);
+    if (const auto *v = dynamic_cast<const MatchExpr *>(&expr))
+      stops = exits(v->subject);
     if (const auto *v = dynamic_cast<const ListExpr *>(&expr))
       for (const auto &item : v->elements)
         stops = stops || exits(item);
@@ -134,14 +64,9 @@ namespace gibc::semantic
     }
     const bool compare = v.op >= BinaryOp::Lt && v.op <= BinaryOp::Ne;
     auto context = compare ? TypeRef{} : expected;
-    if (!context)
-    {
-      context = hint(*v.left, false);
-      if (!context)
-        context = hint(*v.right, false);
-      if (!context)
-        context = hint(*v.left);
-    }
+    context = constrain(context, hint(*v.left, false), v.range);
+    context = constrain(context, hint(*v.right, false), v.range);
+    context = fallback(fallback(context, hint(*v.left)), hint(*v.right));
     const auto left = expression(*v.left, context);
     const auto right = expression(*v.right, left->kind == K::Never ? context : left);
     if (left->kind == K::Never || right->kind == K::Never)
@@ -161,13 +86,14 @@ namespace gibc::semantic
     return left;
   }
 
-  void Analyzer::fields(std::vector<FieldInit> &values, TypeRef expected, SourceRange range)
+  TypeRef Analyzer::fields(std::vector<FieldInit> &values, TypeRef expected, SourceRange range)
   {
     const auto &names = expected->kind == K::Struct ? model.definitions.at(expected->name).fields : expected->names;
     const auto &types = expected->kind == K::Struct ? model.definitions.at(expected->name).members : expected->elements;
     if (values.size() != names.size())
       fail(range, "field count mismatch");
     std::set<std::string> seen;
+    auto members = types;
     for (auto &field : values)
     {
       const auto found = std::find(names.begin(), names.end(), field.field.text);
@@ -175,8 +101,10 @@ namespace gibc::semantic
         fail(field.range, "unknown or duplicate field");
       const auto i = static_cast<std::size_t>(found - names.begin());
       field.field.symbol = i;
-      expression(*field.value, types[i]);
+      const auto member = expression(*field.value, types[i]);
+      members[i] = member->kind == K::Never ? (types[i] ? types[i] : valueType(K::Unit)) : member;
     }
+    return expected->kind == K::Struct ? expected : valueType(expected->kind, std::move(members), names);
   }
 
   TypeRef Analyzer::infer(Expr &expr, TypeRef expected)
@@ -258,21 +186,28 @@ namespace gibc::semantic
       return block(v->body, expected);
     if (auto *v = dynamic_cast<IfExpr *>(&expr))
     {
-      TypeRef result;
-      auto context = expected ? expected : hint(expr, false);
-      if (!context)
-        context = hint(expr);
+      TypeRef result = valueType(K::Never);
+      auto context = fallback(constrain(expected, hint(expr, false), v->range), hint(expr));
+      const auto outerReachable = flowReachable;
+      auto conditionReachable = flowReachable;
       for (auto &branch : v->branches)
       {
-        expression(*branch.condition, valueType(K::Bool));
+        flowReachable = conditionReachable;
+        const auto condition = expression(*branch.condition, valueType(K::Bool));
+        conditionReachable = conditionReachable && condition->kind != K::Never;
+        flowReachable = conditionReachable;
         result = merge(result, block(branch.body, context), branch.body.range);
       }
-      const auto last = v->otherwise ? block(*v->otherwise, context) : valueType(K::Unit);
+      flowReachable = conditionReachable;
+      const auto last =
+        v->otherwise ? block(*v->otherwise, context) : valueType(conditionReachable ? K::Unit : K::Never);
+      flowReachable = outerReachable;
       return merge(result, last, v->range);
     }
     if (auto *v = dynamic_cast<MatchExpr *>(&expr))
     {
       const auto subject = expression(*v->subject);
+      const auto context = fallback(constrain(expected, hint(expr, false), v->range), hint(expr));
       TypeRef result = valueType(K::Never);
       for (auto &arm : v->arms)
       {
@@ -281,7 +216,13 @@ namespace gibc::semantic
         pattern(*arm.pattern, subject, false, true, names);
         if (arm.guard)
           expression(*arm.guard, valueType(K::Bool));
-        auto armType = expression(*arm.result, expected ? expected : result->kind == K::Never ? TypeRef{} : result);
+        const bool guardExits = arm.guard && arm.guard->alwaysExits;
+        const auto outerReachable = flowReachable;
+        flowReachable = flowReachable && !guardExits && subject->kind != K::Never;
+        auto armType = expression(*arm.result, flowReachable ? context : TypeRef{});
+        if (!flowReachable)
+          armType = valueType(K::Never);
+        flowReachable = outerReachable;
         result = merge(result, armType, arm.range);
         symbols.leaveScope();
       }
@@ -292,18 +233,20 @@ namespace gibc::semantic
       TypeRef element;
       if (expected && expected->kind == K::List)
         element = expected->elements[0];
-      if (!element)
-        for (auto &item : v->elements)
-          if ((element = hint(*item, false)))
-            break;
-      if (!element)
-        for (auto &item : v->elements)
-          if ((element = hint(*item)))
-            break;
-      if (!element)
+      for (auto &item : v->elements)
+        element = constrain(element, hint(*item, false), item->range);
+      for (auto &item : v->elements)
+        element = fallback(element, hint(*item));
+      if (!determined(element) && v->elements.empty())
         fail(v->range, "cannot infer empty list element type");
       for (auto &item : v->elements)
-        expression(*item, element);
+      {
+        const auto actual = expression(*item, element);
+        if (actual->kind != K::Never)
+          element = constrain(element, actual, item->range);
+      }
+      if (!determined(element))
+        fail(v->range, "cannot infer list element type");
       return valueType(K::List, {element});
     }
     if (auto *v = dynamic_cast<DictExpr *>(&expr))
@@ -316,10 +259,24 @@ namespace gibc::semantic
       }
       for (auto &entry : v->entries)
       {
-        key = expression(*entry.key, key);
-        value = expression(*entry.value, value);
+        key = constrain(key, hint(*entry.key, false), entry.range);
+        value = constrain(value, hint(*entry.value, false), entry.range);
       }
-      if (!key || !value)
+      for (auto &entry : v->entries)
+      {
+        key = fallback(key, hint(*entry.key));
+        value = fallback(value, hint(*entry.value));
+      }
+      for (auto &entry : v->entries)
+      {
+        const auto actualKey = expression(*entry.key, key);
+        const auto actualValue = expression(*entry.value, value);
+        if (actualKey->kind != K::Never)
+          key = constrain(key, actualKey, entry.range);
+        if (actualValue->kind != K::Never)
+          value = constrain(value, actualValue, entry.range);
+      }
+      if (!determined(key) || !determined(value))
         fail(v->range, "cannot infer empty dictionary types");
       return valueType(K::Dict, {key, value});
     }
@@ -340,8 +297,7 @@ namespace gibc::semantic
     {
       if (expected && expected->kind == K::Record)
       {
-        fields(v->fields, expected, v->range);
-        return expected;
+        return fields(v->fields, expected, v->range);
       }
       std::map<std::string, TypeRef> sorted;
       for (auto &field : v->fields)
@@ -421,14 +377,15 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<RangeExpr *>(&expr))
     {
-      const auto t = expression(*v->start, expected && expected->kind == K::List ? expected->elements[0] : TypeRef{});
+      const auto context = fallback(constrain(expected, hint(expr, false), v->range), hint(expr));
+      const auto t = expression(*v->start, context ? context->elements[0] : TypeRef{});
       if (!integerType(t))
         fail(v->range, "range requires integers");
       expression(*v->end, t);
       if (v->step)
       {
         expression(*v->step, t);
-        if (const auto *zero = dynamic_cast<IntegerLiteral *>(v->step.get()); zero && zero->value == 0)
+        if (const auto step = constantInteger(*v->step); step && *step == 0)
           fail(v->step->range, "range step cannot be zero");
       }
       return valueType(K::List, {t});

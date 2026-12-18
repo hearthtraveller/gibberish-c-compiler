@@ -1,7 +1,9 @@
 """验收 M6 编译链及复杂语义，只断言程序状态和退出码。"""
 
 import argparse
+import os
 from pathlib import Path
+import re
 import subprocess
 
 
@@ -133,12 +135,35 @@ def command(args):
     return result
 
 
-def execute(name, source, compiler, runtime, work, expected=0):
+def execute(name, source, compiler, runtime, work, expected=0, *, environment=None, heap_limit=None):
     path = work / f"{name}.gib"
     path.write_text(source, encoding="utf-8")
     ir = command([compiler, "--ir", path])
     ll = path.with_suffix(".ll")
-    ll.write_bytes(ir.stdout)
+    module = ir.stdout.decode("utf-8")
+    if heap_limit is not None:
+        module, points = re.subn(
+            r"(\bcall\s+void\s+@gib_rt_collect\s*\(\s*\))",
+            r"\1\n  call void @gib.test.heap()", module)
+        if not points:
+            raise RuntimeError(f"{name} 缺少可插入堆验收的回收安全点")
+        if "declare void @gib_panic(" not in module:
+            module += "\ndeclare void @gib_panic(i32)\n"
+        module += f'''
+declare i64 @gib_rt_live_objects()
+define internal void @gib.test.heap() {{
+entry:
+  %count = call i64 @gib_rt_live_objects()
+  %excess = icmp ugt i64 %count, {heap_limit}
+  br i1 %excess, label %fail, label %ok
+fail:
+  call void @gib_panic(i32 8)
+  unreachable
+ok:
+  ret void
+}}
+'''
+    ll.write_text(module, encoding="utf-8")
     bc = path.with_suffix(".bc")
     optimized = work / f"{name}.opt.ll"
     command(["llvm-as", ll, "-o", bc])
@@ -147,32 +172,26 @@ def execute(name, source, compiler, runtime, work, expected=0):
     for level, module in (("O0", ll), ("O2", optimized)):
         executable = work / f"{name}.{level}.exe"
         command(["clang++", "--target=x86_64-w64-windows-gnu", f"-{level}", module, runtime, "-o", executable])
-        result = subprocess.run([str(executable)], capture_output=True, timeout=10)
+        result = subprocess.run([str(executable)], capture_output=True, timeout=10, env=environment)
         (work / f"{name}.{level}.stdout").write_bytes(result.stdout)
         (work / f"{name}.{level}.stderr").write_bytes(result.stderr)
         if result.returncode != expected:
             raise RuntimeError(f"{name}/{level}：预期退出 {expected}，实际 {result.returncode}，详见 {work}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "build/gibc.exe")
-    parser.add_argument("--runtime", type=Path, default=ROOT / "build/libgib_runtime.a")
-    parser.add_argument("--work", type=Path, default=ROOT / ".cache/m6-acceptance")
-    args = parser.parse_args()
-    compiler, runtime, work = args.compiler.resolve(), args.runtime.resolve(), args.work.resolve()
+def verify(compiler, runtime, work, *, environment=None):
     work.mkdir(parents=True, exist_ok=True)
     for name, checks in MILESTONES.items():
         source = (ROOT / "examples" / f"{name}.gib").read_text(encoding="utf-8")
         command([compiler, "--tokens", ROOT / "examples" / f"{name}.gib"])
         command([compiler, "--ast", ROOT / "examples" / f"{name}.gib"])
         original, _ = source.rsplit("}", 1)
-        execute(name, VERIFY + original + checks + "\n}", compiler, runtime, work)
+        execute(name, VERIFY + original + checks + "\n}", compiler, runtime, work, environment=environment)
         print(f"通过里程碑 {name}", flush=True)
     for name, source in VALID.items():
-        execute(name, VERIFY + source, compiler, runtime, work)
+        execute(name, VERIFY + source, compiler, runtime, work, environment=environment)
     for name, body in PANICS.items():
-        execute(name, "fn main() { " + body + " }", compiler, runtime, work, expected=1)
+        execute(name, "fn main() { " + body + " }", compiler, runtime, work, expected=1, environment=environment)
     for name, source in INVALID.items():
         path = work / f"invalid_{name}.gib"
         path.write_text(source, encoding="utf-8")
@@ -181,6 +200,17 @@ def main():
             if result.returncode == 0 or result.stdout:
                 raise RuntimeError(f"非法程序 {name}/{mode} 未被拒绝或发布了输出")
     print(f"通过：{len(MILESTONES)} 个里程碑、{len(VALID)} 个语义场景、{len(PANICS)} 个运行时错误、{len(INVALID)} 个静态错误。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=ROOT / "build/gibc.exe")
+    parser.add_argument("--runtime", type=Path, default=ROOT / "build/libgib_runtime.a")
+    parser.add_argument("--work", type=Path, default=ROOT / ".cache/m6-acceptance")
+    parser.add_argument("--gc-stress", action="store_true", help="在每个回收安全点强制回收")
+    args = parser.parse_args()
+    environment = {**os.environ, "GIB_GC_STRESS": "1"} if args.gc_stress else None
+    verify(args.compiler.resolve(), args.runtime.resolve(), args.work.resolve(), environment=environment)
 
 
 if __name__ == "__main__":
