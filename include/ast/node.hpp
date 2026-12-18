@@ -46,6 +46,7 @@ namespace gibc::ast
   struct Stmt : Node
   {
     using Node::Node;
+    bool alwaysExits = false;
   };
 
   struct Item : Node

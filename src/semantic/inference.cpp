@@ -174,28 +174,23 @@ namespace gibc::semantic
 
   TypeRef Analyzer::hintBlock(Block &body, bool defaults)
   {
+    if (!preview(body).normal)
+      return valueType(K::Never);
     hintScopes.emplace_back();
-    bool exits = false;
     for (auto &stmt : body.statements)
     {
       if (auto *v = dynamic_cast<DeclStmt *>(stmt.get()))
         hintPattern(*v->pattern, v->annotation ? type(*v->annotation) : hint(*v->initializer, defaults));
-      else if (dynamic_cast<ReturnStmt *>(stmt.get()) || dynamic_cast<BreakStmt *>(stmt.get()) ||
-               dynamic_cast<ContinueStmt *>(stmt.get()))
-        exits = true;
-      else if (auto *v = dynamic_cast<ExprStmt *>(stmt.get()))
-      {
-        const auto t = hint(*v->expression, defaults);
-        exits = exits || (t && t->kind == K::Never);
-      }
     }
-    auto result = exits ? valueType(K::Never) : body.tail ? hint(*body.tail, defaults) : valueType(K::Unit);
+    auto result = body.tail ? hint(*body.tail, defaults) : valueType(K::Unit);
     hintScopes.pop_back();
     return result;
   }
 
   TypeRef Analyzer::hint(Expr &expr, bool defaults)
   {
+    if (!preview(expr).normal)
+      return valueType(K::Never);
     if (auto *v = dynamic_cast<VariableExpr *>(&expr))
     {
       for (auto scope = hintScopes.rbegin(); scope != hintScopes.rend(); ++scope)

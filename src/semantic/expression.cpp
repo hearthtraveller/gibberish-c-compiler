@@ -21,8 +21,16 @@ namespace gibc::semantic
     if (const auto *v = dynamic_cast<const CastExpr *>(&expr))
       stops = exits(v->operand);
     if (const auto *v = dynamic_cast<const CallExpr *>(&expr))
+    {
       for (const auto &arg : v->arguments)
         stops = stops || exits(arg);
+      if (const auto *member = dynamic_cast<const MemberExpr *>(v->callee.get()))
+        stops = stops || exits(member->object);
+    }
+    if (const auto *v = dynamic_cast<const MemberExpr *>(&expr))
+      stops = exits(v->object);
+    if (const auto *v = dynamic_cast<const TupleIndexExpr *>(&expr))
+      stops = exits(v->object);
     if (const auto *v = dynamic_cast<const MatchExpr *>(&expr))
       stops = exits(v->subject);
     if (const auto *v = dynamic_cast<const ListExpr *>(&expr))
@@ -174,10 +182,11 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<CastExpr *>(&expr))
     {
-      const auto from = expression(*v->operand);
+      expression(*v->operand);
+      const auto from = v->operand->inferredType;
       const auto to = type(*v->target);
       if (from->kind == K::Never)
-        return from;
+        return to;
       if (!sameType(from, to) && (!scalarType(from) || !scalarType(to)))
         fail(v->range, "invalid cast");
       return to;
@@ -208,7 +217,8 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<MatchExpr *>(&expr))
     {
-      const auto subject = expression(*v->subject);
+      const auto subjectFlow = expression(*v->subject);
+      const auto subject = v->subject->inferredType;
       const auto context = fallback(constrain(expected, hint(expr, false), v->range), hint(expr));
       TypeRef result = valueType(K::Never);
       for (auto &arm : v->arms)
@@ -220,7 +230,7 @@ namespace gibc::semantic
           expression(*arm.guard, valueType(K::Bool));
         const bool guardExits = arm.guard && arm.guard->alwaysExits;
         const auto outerReachable = flowReachable;
-        flowReachable = flowReachable && !guardExits && subject->kind != K::Never;
+        flowReachable = flowReachable && !guardExits && subjectFlow->kind != K::Never;
         auto armType = expression(*arm.result, flowReachable ? context : TypeRef{});
         if (!flowReachable)
           armType = valueType(K::Never);
@@ -346,7 +356,8 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<MemberExpr *>(&expr))
     {
-      const auto object = expression(*v->object);
+      expression(*v->object);
+      const auto object = v->object->inferredType;
       if (object->kind != K::Struct && object->kind != K::Record)
         fail(v->range, "field access requires a struct or record");
       const auto &names = object->kind == K::Struct ? model.definitions.at(object->name).fields : object->names;
@@ -359,14 +370,16 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<TupleIndexExpr *>(&expr))
     {
-      const auto object = expression(*v->object);
+      expression(*v->object);
+      const auto object = v->object->inferredType;
       if (object->kind != K::Tuple || v->index >= object->elements.size())
         fail(v->range, "invalid tuple index");
       return object->elements[v->index];
     }
     if (auto *v = dynamic_cast<IndexExpr *>(&expr))
     {
-      const auto object = expression(*v->object);
+      expression(*v->object);
+      const auto object = v->object->inferredType;
       if (object->kind == K::Dict)
       {
         expression(*v->index, object->elements[0]);
@@ -379,8 +392,18 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<RangeExpr *>(&expr))
     {
-      const auto context = fallback(constrain(expected, hint(expr, false), v->range), hint(expr));
-      const auto t = expression(*v->start, context ? context->elements[0] : TypeRef{});
+      auto context = expected && expected->kind == K::List ? expected->elements[0] : TypeRef{};
+      context = constrain(context, hint(*v->start, false), v->range);
+      context = constrain(context, hint(*v->end, false), v->range);
+      if (v->step)
+        context = constrain(context, hint(*v->step, false), v->range);
+      context = fallback(fallback(context, hint(*v->start)), hint(*v->end));
+      if (v->step)
+        context = fallback(context, hint(*v->step));
+      if (!context || context->kind == K::Never)
+        context = valueType(K::I32);
+      const auto first = expression(*v->start, context);
+      const auto t = first->kind == K::Never ? context : first;
       if (!integerType(t))
         fail(v->range, "range requires integers");
       expression(*v->end, t);

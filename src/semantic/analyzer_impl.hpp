@@ -7,6 +7,7 @@
 #include <set>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 
 namespace gibc::semantic
 {
@@ -24,6 +25,16 @@ namespace gibc::semantic
     void declare(ast::Name &name, ast::TypeRef type, bool isMutable, SymbolKind kind = SymbolKind::Local);
     ast::TypeRef variable(ast::Name &name, bool writing = false);
     ast::TypeRef hint(ast::Expr &expr, bool defaults = true);
+    struct Flow
+    {
+      bool normal = true;
+      bool breaks = false;
+      bool continues = false;
+    };
+    static Flow sequence(Flow first, Flow second);
+    Flow preview(const ast::Expr &expr);
+    Flow preview(const ast::Stmt &stmt);
+    Flow preview(const ast::Block &block);
     ast::TypeRef hintBlock(ast::Block &body, bool defaults);
     void hintPattern(const ast::Pattern &pattern, ast::TypeRef type);
     static ast::TypeRef constrain(ast::TypeRef left, ast::TypeRef right, SourceRange range);
@@ -60,5 +71,6 @@ namespace gibc::semantic
     std::vector<bool> loopBreaks;
     bool flowReachable = true;
     std::vector<std::map<std::string, ast::TypeRef>> hintScopes;
+    std::unordered_map<const ast::Node *, Flow> previewFlows;
   };
 }

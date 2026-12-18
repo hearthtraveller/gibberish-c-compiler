@@ -14,6 +14,11 @@ namespace gibc::ir
       if (terminated)
         break;
       statement(*stmt);
+      if (stmt->alwaysExits && !terminated)
+      {
+        body << "  unreachable\n";
+        terminated = true;
+      }
     }
     if (terminated)
       return {valueType(K::Never), {}};

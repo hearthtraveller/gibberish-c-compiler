@@ -54,8 +54,6 @@ namespace gibc::semantic
       if (function != model.callableNames.end())
       {
         const auto &fn = model.functions.at(function->second);
-        if (fn.syntax->receiver)
-          fail(v.range, "instance method requires a receiver");
         v.resolvedTarget = function->second;
         arguments(fn.parameters);
         return fn.result;
@@ -81,7 +79,8 @@ namespace gibc::semantic
     auto *member = dynamic_cast<MemberExpr *>(v.callee.get());
     if (!member)
       fail(v.range, "unsupported callee");
-    const auto receiver = expression(*member->object);
+    expression(*member->object);
+    const auto receiver = member->object->inferredType;
     const auto &name = member->member.text;
     if (receiver->kind == K::Struct)
     {
@@ -137,6 +136,7 @@ namespace gibc::semantic
     {
       flowReachable = reachable;
       const auto fallsThrough = statement(*stmt);
+      stmt->alwaysExits = !fallsThrough;
       reachable = reachable && fallsThrough;
     }
     flowReachable = reachable;
@@ -163,12 +163,13 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<AssignStmt *>(&stmt))
     {
-      const auto t = target(*v->target);
+      const auto targetFlow = target(*v->target);
+      const auto t = v->target->inferredType;
       const auto value = expression(*v->value, t);
       if (v->op != AssignOp::Assign && !integerType(t) && t->kind != K::F64 &&
           !(v->op == AssignOp::Add && t->kind == K::Str))
         fail(v->range, "invalid compound assignment");
-      return value->kind != K::Never;
+      return value->kind != K::Never && targetFlow->kind != K::Never;
     }
     if (auto *v = dynamic_cast<ExprStmt *>(&stmt))
       return expression(*v->expression)->kind != K::Never;
@@ -200,7 +201,8 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<ForInStmt *>(&stmt))
     {
-      const auto t = expression(*v->iterable);
+      const auto iterableFlow = expression(*v->iterable);
+      const auto t = v->iterable->inferredType;
       TypeRef element;
       if (t->kind == K::Never)
         element = t;
@@ -214,7 +216,7 @@ namespace gibc::semantic
         fail(v->range, "value is not iterable");
       symbols.enterScope();
       const auto outerReachable = flowReachable;
-      flowReachable = flowReachable && t->kind != K::Never;
+      flowReachable = flowReachable && iterableFlow->kind != K::Never;
       std::set<std::string> names;
       pattern(*v->pattern, element, false, false, names);
       loopBreaks.push_back(false);
@@ -222,7 +224,7 @@ namespace gibc::semantic
       loopBreaks.pop_back();
       symbols.leaveScope();
       flowReachable = outerReachable;
-      return t->kind != K::Never;
+      return iterableFlow->kind != K::Never;
     }
     if (dynamic_cast<BreakStmt *>(&stmt) || dynamic_cast<ContinueStmt *>(&stmt))
     {
@@ -278,7 +280,7 @@ namespace gibc::semantic
         fail(v->range, "declaration requires an irrefutable pattern");
       if (auto *n = dynamic_cast<IntegerLiteral *>(v->number.get()))
       {
-        if (!integerType(t) || t->kind == K::U32 ||
+        if (!integerType(t) || (t->kind == K::U32 && n->value != 0) ||
             n->value > (t->kind == K::I64 ? uint64_t{1} << 63 : uint64_t{1} << 31))
           fail(v->range, "negative pattern out of range");
         n->inferredType = t;
