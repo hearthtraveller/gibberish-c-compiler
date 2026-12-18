@@ -82,9 +82,11 @@ def main():
     args = parser.parse_args()
     compiler, runtime, work = args.compiler.resolve(), args.runtime.resolve(), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    stress = {**os.environ, "GIB_GC_STRESS": "1"}
+    normal = dict(os.environ)
+    normal.pop("GIB_GC_STRESS", None)
+    stress = {**normal, "GIB_GC_STRESS": "1"}
     base.verify(compiler, runtime, work / "m6", environment=stress)
-    for mode, environment in (("normal", None), ("stress", stress)):
+    for mode, environment in (("normal", normal), ("stress", stress)):
         destination = work / mode
         destination.mkdir(exist_ok=True)
         for name, source in VALID.items():

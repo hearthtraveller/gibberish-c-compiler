@@ -114,7 +114,9 @@ gibc::ast::Program example()
 
 当前覆盖 M1.1 至 M6.1：入口仍要求无参数并返回 `()`；支持多函数、前向调用和递归、参数和返回类型、块作用域、可变性、控制流、字符串、容器、元组、记录、结构体、方法、枚举和模式匹配。所有函数签名先登记，再检查函数体；初始化式检查完成后才引入新绑定。复合类型使用 `TypeRef`，名义类型通过模块中的定义查找，避免递归类型形成所有权环。
 
-当前重点验收里程碑及常见错误路径。尚未承诺完整规范中所有跨表达式类型推断组合；对象管理与容器性能边界见[运行时说明](ir.md#运行时支持)。输入、文件持久化、模块系统、泛型函数和并发未在本里程碑引入。
+在 M6 基础上，类型预览先汇集同一表达式内的结构约束，再补入整数字面量的默认类型，支持空容器、条件与匹配分支、嵌套元组/记录、块内绑定和方法结果之间的局部推断。预览不分配符号、不修改 AST；实际检查使用同一份内建方法签名规则。先前声明不会从后续语句反推类型，无法确定类型的表达式在进入 IR 前拒绝。提前退出路径不参与正常结果类型合并，不可达 break 不计作循环出口。
+
+新增 M7.1 验收运行期对象回收。当前仍以规范中的局部上下文推断为范围，不引入跨函数签名推断；对象管理与容器性能边界见[运行时说明](ir.md#运行时支持)。输入、文件持久化、模块系统、泛型函数和并发未在本阶段引入。
 
 在前端示例的基础上引入 [analyzer.hpp](../include/semantic/analyzer.hpp)，即可检查解析结果。
 
@@ -133,7 +135,7 @@ const auto model = gibc::semantic::analyze(program);
 
 `gibc --ir examples/m6.1.gib` 在语义检查成功后调用 [ir::generate(model, out)](../include/ir/generator.hpp)。生成器读取语义模型与 AST 中的符号、类型和调用目标，先在内存中构建完整模块，再写入输出流。诊断只写入标准错误流；驱动检查输出写入和刷新失败。
 
-[ModuleEmitter 与 FunctionEmitter](../src/ir/generator_impl.hpp) 分别管理模块常量、外部声明和各函数的指令。局部栈槽集中放在入口块，分支结果槽由 `mem2reg` 提升。二元运算先求左侧再求右侧，赋值先求右值再求目标位置；错误路径调用 `panic` 并以 `unreachable` 终结。`for-in` 在退出和返回时配对结束遍历，短路及提前返回只沿实际路径求值。工具链命令见[验收说明](ir.md#工具链与验收)。
+[ModuleEmitter 与 FunctionEmitter](../src/ir/generator_impl.hpp) 分别管理模块常量、外部声明和各函数的指令。局部栈槽集中放在入口块，标量结果槽可由 `mem2reg` 提升，含句柄的槽保留可寻址根。二元运算先求左侧再求右侧，赋值先求右值再求目标位置；错误路径调用 `panic` 并以 `unreachable` 终结。`for-in` 在退出和返回时配对结束遍历，短路及提前返回只沿实际路径求值。根槽在函数入口注册，在所有正常返回路径退出帧；安全点回收仅发生在可见句柄均已保存之后。工具链命令见[验收说明](ir.md#工具链与验收)。
 
 ### 模块分工
 
@@ -160,7 +162,7 @@ const auto model = gibc::semantic::analyze(program);
 | [parser](../src/parser/) | `parser_expression.cpp` | 按优先级、一元、后缀和基本表达式组织完整的表达式解析流程 |
 | [parser](../src/parser/) | `parser_literal.cpp`、`parser_pattern.cpp` | 解码字面量和元组下标，解析模式 |
 | [ast](../include/ast/) | `ast.hpp`、`node.hpp`、`visitor.hpp`、`printer.hpp`、`printer.cpp` | 定义带源码位置的节点，打印语法树 |
-| [semantic](../src/semantic/) | `analyzer.cpp`、`expression.cpp`、`statement.cpp`、`type.cpp`、`symbol_table.cpp`、`model.hpp` | 管理作用域，解析静态类型，检查函数、表达式、赋值、模式和控制流 |
+| [semantic](../src/semantic/) | `analyzer.cpp`、`expression.cpp`、`inference.cpp`、`statement.cpp`、`type.cpp`、`symbol_table.cpp`、`model.hpp` | 管理作用域、结构约束与类型预览，检查函数、表达式、赋值、模式和控制流 |
 | [ir](../src/ir/) | [generator.hpp](../include/ir/generator.hpp)、`generator.cpp`、`statement.cpp`、`expression.cpp` | 生成 LLVM IR 文本，管理栈槽、基本块、溢出检查和平台入口 |
 
 ### 构建与运行
@@ -184,7 +186,7 @@ cmake --build build --config Debug
 2. 已用递归下降解析器构建 AST，支持 [P0](mvp.md) 和[里程碑示例](../examples/)。
 3. 已覆盖 M1 至 M6 的名称、类型和可变性检查。声明和迭代循环要求不可失败模式，`match` 不做穷尽性检查，运行时未匹配则 `panic`。
 4. 已为 17 个里程碑直接生成 [LLVM IR](ir.md)。使用 `llvm-as`、verifier 和 `mem2reg` 检查、提升模块。
-5. 使用 `python scripts/verify_m6.py` 复核实际状态、优化前后运行及错误退出，不依赖用户输出文案；命令及运行时限制见[验收说明](ir.md#工具链与验收)。
+5. 使用 `python scripts/verify_completeness.py` 复核 M6、M7.1、回收根、类型组合及错误路径；也可用 `python scripts/verify_m6.py` 单独运行 M6 验收。两者均不依赖用户输出文案；命令及运行时限制见[验收说明](ir.md#工具链与验收)。
 
 ## 待定设计
 

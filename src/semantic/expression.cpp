@@ -48,6 +48,8 @@ namespace gibc::semantic
       for (const auto &entry : v->entries)
         stops = stops || exits(entry.key) || exits(entry.value);
     require(stops ? valueType(K::Never) : result, expected, expr.range);
+    if (!determined(result))
+      fail(expr.range, "cannot determine expression type");
     validateKey(result, expr.range);
     expr.inferredType = result;
     expr.alwaysExits = stops || result->kind == K::Never;

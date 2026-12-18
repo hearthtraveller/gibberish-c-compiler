@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [EBNF 文法](grammar.md) · [IR 翻译规则](lowering.md)
 
-本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 和 `gibc --ir` 已覆盖 M1.1 至 M6.1 的里程碑，分别检查静态语义和生成 LLVM IR。生成可执行程序需要[外部工具链及运行时库](ir.md#工具链与验收)。里程碑通过不代表所有语义组合均已实现，实现边界见[开发指南](development.md#语义分析)。
+本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 和 `gibc --ir` 覆盖 M1.1 至 M6.1 的功能里程碑及 M7.1 的回收场景，分别检查静态语义和生成 LLVM IR。生成可执行程序需要[外部工具链及运行时库](ir.md#工具链与验收)。里程碑通过不代表所有语义组合均已实现，实现边界见[开发指南](development.md#语义分析)。
 
 ## 第一个程序
 
