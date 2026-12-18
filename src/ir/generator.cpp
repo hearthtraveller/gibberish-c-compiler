@@ -8,6 +8,21 @@ namespace gibc::ir
   using namespace ast;
   using K = ValueKind;
 
+  static_assert(static_cast<int>(K::I32) == GIB_RT_I32);
+  static_assert(static_cast<int>(K::U32) == GIB_RT_U32);
+  static_assert(static_cast<int>(K::I64) == GIB_RT_I64);
+  static_assert(static_cast<int>(K::F64) == GIB_RT_F64);
+  static_assert(static_cast<int>(K::Bool) == GIB_RT_BOOL);
+  static_assert(static_cast<int>(K::Char) == GIB_RT_CHAR);
+  static_assert(static_cast<int>(K::Str) == GIB_RT_STR);
+  static_assert(static_cast<int>(K::Unit) == GIB_RT_UNIT);
+  static_assert(static_cast<int>(K::List) == GIB_RT_LIST);
+  static_assert(static_cast<int>(K::Dict) == GIB_RT_DICT);
+  static_assert(static_cast<int>(K::Tuple) == GIB_RT_TUPLE);
+  static_assert(static_cast<int>(K::Record) == GIB_RT_RECORD);
+  static_assert(static_cast<int>(K::Struct) == GIB_RT_STRUCT);
+  static_assert(static_cast<int>(K::Enum) == GIB_RT_ENUM);
+
   std::string llvmType(const TypeRef &t, bool result)
   {
     switch (t->kind)
@@ -84,6 +99,8 @@ namespace gibc::ir
   }
   std::string FunctionEmitter::instruction(const std::string &rhs)
   {
+    if (terminated)
+      return "poison";
     const auto value = temp();
     body << "  " << value << " = " << rhs << '\n';
     return value;
@@ -91,6 +108,8 @@ namespace gibc::ir
 
   std::string FunctionEmitter::runtime(const std::string &ret, const std::string &name, const Arguments &args)
   {
+    if (terminated)
+      return ret == "ptr" ? "null" : "poison";
     std::string declaration = "declare " + ret + " @" + name + "(";
     std::string call = "call " + ret + " @" + name + "(";
     for (size_t i = 0; i < args.size(); ++i)
@@ -130,11 +149,15 @@ namespace gibc::ir
   }
   void FunctionEmitter::branch(const std::string &condition, const std::string &yes, const std::string &no)
   {
+    if (terminated)
+      return;
     body << "  br i1 " << condition << ", label %" << yes << ", label %" << no << '\n';
     terminated = true;
   }
   void FunctionEmitter::guard(const std::string &bad, int code)
   {
+    if (terminated)
+      return;
     const auto panic = label(), next = label();
     branch(bad, panic, next);
     start(panic);

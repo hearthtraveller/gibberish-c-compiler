@@ -18,23 +18,6 @@ extern "C" [[noreturn]] void gib_panic(int32_t code);
 
 namespace
 {
-  enum Kind
-  {
-    I32,
-    U32,
-    I64,
-    F64,
-    Bool,
-    Char,
-    Str,
-    Unit,
-    List,
-    Dict,
-    Tuple,
-    Record,
-    Struct,
-    Enum
-  };
   struct Object
   {
     int kind;
@@ -73,7 +56,7 @@ namespace
     objects.push_back(std::move(value));
     return result;
   }
-  Object *integer(int64_t value, int kind = I32)
+  Object *integer(int64_t value, int kind = GIB_RT_I32)
   {
     auto *result = make(kind);
     result->integer = value;
@@ -81,7 +64,7 @@ namespace
   }
   Object *string(std::string bytes)
   {
-    auto *result = make(Str);
+    auto *result = make(GIB_RT_STR);
     result->bytes = std::move(bytes);
     return result;
   }
@@ -101,9 +84,9 @@ namespace
   }
   int32_t length(Object *value)
   {
-    const auto size = value->kind == Str    ? scalars(value->bytes).size()
-                      : value->kind == Dict ? value->entries.size()
-                                            : value->fields.size();
+    const auto size = value->kind == GIB_RT_STR    ? scalars(value->bytes).size()
+                      : value->kind == GIB_RT_DICT ? value->entries.size()
+                                                   : value->fields.size();
     if (size > static_cast<size_t>(INT32_MAX))
       gib_panic(1);
     return static_cast<int32_t>(size);
@@ -118,17 +101,17 @@ namespace
   {
     if (a->kind != b->kind)
       return false;
-    if (a->kind == F64)
+    if (a->kind == GIB_RT_F64)
       return a->real == b->real || (key && std::isnan(a->real) && std::isnan(b->real));
-    if (a->kind == Str)
+    if (a->kind == GIB_RT_STR)
       return a->bytes == b->bytes;
-    if (a->kind <= Unit)
+    if (a->kind <= GIB_RT_UNIT)
       return a->integer == b->integer;
     if (a->tag != b->tag || a->fields.size() != b->fields.size() || a->entries.size() != b->entries.size())
       return false;
     if (!seen.emplace(a, b).second)
       return true;
-    if (a->kind == Dict)
+    if (a->kind == GIB_RT_DICT)
     {
       for (const auto &[ak, av] : a->entries)
       {
@@ -176,36 +159,36 @@ namespace
   {
     switch (value->kind)
     {
-    case Str:
+    case GIB_RT_STR:
       return value->bytes;
-    case Char:
+    case GIB_RT_CHAR:
     {
       std::string result;
       gibc::appendUtf8(result, static_cast<char32_t>(value->integer));
       return result;
     }
-    case Bool:
+    case GIB_RT_BOOL:
       return value->integer ? "true" : "false";
-    case Unit:
+    case GIB_RT_UNIT:
       return "()";
-    case F64:
+    case GIB_RT_F64:
     {
       std::ostringstream out;
       out.precision(15);
       out << value->real;
       return out.str();
     }
-    case I32:
-    case U32:
-    case I64:
+    case GIB_RT_I32:
+    case GIB_RT_U32:
+    case GIB_RT_I64:
       return std::to_string(value->integer);
     default:
       break;
     }
     if (!seen.insert(value).second)
       return "...";
-    std::string result = value->kind == List ? "[" : value->kind == Dict ? "{" : "(";
-    if (value->kind == Dict)
+    std::string result = value->kind == GIB_RT_LIST ? "[" : value->kind == GIB_RT_DICT ? "{" : "(";
+    if (value->kind == GIB_RT_DICT)
     {
       for (size_t i = 0; i < value->entries.size(); ++i)
       {
@@ -221,7 +204,7 @@ namespace
           result += ", ";
         result += text(value->fields[i], seen);
       }
-    result += value->kind == List ? "]" : value->kind == Dict ? "}" : ")";
+    result += value->kind == GIB_RT_LIST ? "]" : value->kind == GIB_RT_DICT ? "}" : ")";
     seen.erase(value);
     return result;
   }
@@ -249,27 +232,27 @@ extern "C"
       {
         auto *v = object(value);
         const long double number =
-          v->kind == F64 ? static_cast<long double>(v->real) : static_cast<long double>(v->integer);
-        if (kind == F64)
+          v->kind == GIB_RT_F64 ? static_cast<long double>(v->real) : static_cast<long double>(v->integer);
+        if (kind == GIB_RT_F64)
         {
-          auto *result = make(F64);
+          auto *result = make(GIB_RT_F64);
           result->real = static_cast<double>(number);
           return result;
         }
-        if (kind == Bool)
-          return integer(number != 0, Bool);
+        if (kind == GIB_RT_BOOL)
+          return integer(number != 0, GIB_RT_BOOL);
         const auto truncated = std::trunc(number);
-        const long double upper = kind == I64    ? std::ldexp(1.0L, 63)
-                                  : kind == U32  ? std::ldexp(1.0L, 32)
-                                  : kind == Char ? 0x110000L
-                                                 : std::ldexp(1.0L, 31);
-        const long double lower = kind == I64                   ? -std::ldexp(1.0L, 63)
-                                  : kind == U32 || kind == Char ? 0
-                                                                : -std::ldexp(1.0L, 31);
+        const long double upper = kind == GIB_RT_I64    ? std::ldexp(1.0L, 63)
+                                  : kind == GIB_RT_U32  ? std::ldexp(1.0L, 32)
+                                  : kind == GIB_RT_CHAR ? 0x110000L
+                                                        : std::ldexp(1.0L, 31);
+        const long double lower = kind == GIB_RT_I64                          ? -std::ldexp(1.0L, 63)
+                                  : kind == GIB_RT_U32 || kind == GIB_RT_CHAR ? 0
+                                                                              : -std::ldexp(1.0L, 31);
         if (!std::isfinite(truncated) || truncated < lower || truncated >= upper)
           gib_panic(11);
         const auto converted = static_cast<int64_t>(truncated);
-        if (kind == Char && !gibc::isUnicodeScalar(static_cast<char32_t>(converted)))
+        if (kind == GIB_RT_CHAR && !gibc::isUnicodeScalar(static_cast<char32_t>(converted)))
           gib_panic(11);
         return integer(converted, kind);
       });
@@ -287,7 +270,7 @@ extern "C"
     return boundary(
       [&]
       {
-        auto *result = make(F64);
+        auto *result = make(GIB_RT_F64);
         result->real = value;
         return result;
       });
@@ -321,11 +304,17 @@ extern "C"
   }
   void *gib_rt_field(void *value, int32_t i)
   {
-    return object(value)->fields.at(static_cast<size_t>(i));
+    auto *v = object(value);
+    if (i < 0 || static_cast<size_t>(i) >= v->fields.size())
+      gib_panic(3);
+    return v->fields[static_cast<size_t>(i)];
   }
   void gib_rt_field_set(void *value, int32_t i, void *field)
   {
-    object(value)->fields.at(static_cast<size_t>(i)) = object(field);
+    auto *v = object(value);
+    if (i < 0 || static_cast<size_t>(i) >= v->fields.size())
+      gib_panic(3);
+    v->fields[static_cast<size_t>(i)] = object(field);
   }
   int64_t gib_rt_tag(void *value)
   {
@@ -346,17 +335,17 @@ extern "C"
       {
         auto *v = object(value);
         auto *k = object(key);
-        if (v->kind == Dict)
+        if (v->kind == GIB_RT_DICT)
         {
           const auto i = find(v, k);
           if (i == v->entries.size())
             gib_panic(4);
           return v->entries[i].second;
         }
-        if (v->kind == Str)
+        if (v->kind == GIB_RT_STR)
         {
           const auto chars = scalars(v->bytes);
-          return integer(chars[index(k, chars.size())], Char);
+          return integer(chars[index(k, chars.size())], GIB_RT_CHAR);
         }
         return v->fields[index(k, v->fields.size())];
       });
@@ -368,7 +357,7 @@ extern "C"
       {
         auto *v = object(value);
         auto *k = object(key);
-        if (v->kind == Dict)
+        if (v->kind == GIB_RT_DICT)
         {
           const auto i = find(v, k);
           if (i != v->entries.size())
@@ -394,7 +383,7 @@ extern "C"
   void gib_rt_iter_begin(void *value)
   {
     auto *v = object(value);
-    if (v->kind == List || v->kind == Dict)
+    if (v->kind == GIB_RT_LIST || v->kind == GIB_RT_DICT)
     {
       if (v->active == INT32_MAX)
         gib_panic(1);
@@ -404,7 +393,7 @@ extern "C"
   void gib_rt_iter_end(void *value)
   {
     auto *v = object(value);
-    if (v->kind == List || v->kind == Dict)
+    if (v->kind == GIB_RT_LIST || v->kind == GIB_RT_DICT)
       --v->active;
   }
   void *gib_rt_iter_get(void *value, int32_t i)
@@ -413,10 +402,10 @@ extern "C"
       [&]() -> Object *
       {
         auto *v = object(value);
-        if (v->kind != Dict)
+        if (v->kind != GIB_RT_DICT)
           return object(gib_rt_get(v, integer(i)));
         const auto position = index(integer(i), v->entries.size());
-        auto *pair = make(Tuple);
+        auto *pair = make(GIB_RT_TUPLE);
         pair->fields = {v->entries[position].first, v->entries[position].second};
         return pair;
       });
@@ -431,14 +420,14 @@ extern "C"
         auto *b = object(second);
         switch (method)
         {
-        case 0:
+        case GIB_RT_LEN:
           return integer(length(v));
-        case 1:
+        case GIB_RT_CONTAINS:
         {
           bool found = false;
-          if (v->kind == Str)
+          if (v->kind == GIB_RT_STR)
             found = v->bytes.find(a->bytes) != std::string::npos;
-          else if (v->kind == Dict)
+          else if (v->kind == GIB_RT_DICT)
             found = find(v, a) != v->entries.size();
           else
             for (auto *item : v->fields)
@@ -447,11 +436,11 @@ extern "C"
                 found = true;
                 break;
               }
-          return integer(found, Bool);
+          return integer(found, GIB_RT_BOOL);
         }
-        case 2:
+        case GIB_RT_SPLIT:
         {
-          auto *result = make(List);
+          auto *result = make(GIB_RT_LIST);
           if (a->bytes.empty())
           {
             for (auto c : scalars(v->bytes))
@@ -473,11 +462,11 @@ extern "C"
           }
           return result;
         }
-        case 3:
+        case GIB_RT_PUSH:
           changing(v);
           v->fields.push_back(a);
-          return integer(0, Unit);
-        case 4:
+          return integer(0, GIB_RT_UNIT);
+        case GIB_RT_POP:
         {
           changing(v);
           if (v->fields.empty())
@@ -486,16 +475,16 @@ extern "C"
           v->fields.pop_back();
           return result;
         }
-        case 5:
+        case GIB_RT_INSERT:
         {
           const auto i = index(a, v->fields.size(), true);
           changing(v);
           v->fields.insert(v->fields.begin() + i, b);
-          return integer(0, Unit);
+          return integer(0, GIB_RT_UNIT);
         }
-        case 6:
+        case GIB_RT_REMOVE:
         {
-          if (v->kind == Dict)
+          if (v->kind == GIB_RT_DICT)
           {
             const auto i = find(v, a);
             if (i != v->entries.size())
@@ -503,7 +492,7 @@ extern "C"
               changing(v);
               v->entries.erase(v->entries.begin() + i);
             }
-            return integer(0, Unit);
+            return integer(0, GIB_RT_UNIT);
           }
           const auto i = index(a, v->fields.size());
           changing(v);
@@ -511,41 +500,41 @@ extern "C"
           v->fields.erase(v->fields.begin() + i);
           return result;
         }
-        case 7:
+        case GIB_RT_CLONE:
         {
           auto *copy = make(v->kind);
           copy->fields = v->fields;
           copy->entries = v->entries;
           return copy;
         }
-        case 8:
-        case 9:
+        case GIB_RT_KEYS:
+        case GIB_RT_VALUES:
         {
-          auto *result = make(List);
+          auto *result = make(GIB_RT_LIST);
           for (auto entry : v->entries)
-            result->fields.push_back(method == 8 ? entry.first : entry.second);
+            result->fields.push_back(method == GIB_RT_KEYS ? entry.first : entry.second);
           return result;
         }
-        case 10:
+        case GIB_RT_TO_STR:
           return string(text(v));
         default:
         {
-          auto *result = make(F64);
+          auto *result = make(GIB_RT_F64);
           switch (method)
           {
-          case 11:
+          case GIB_RT_SQRT:
             result->real = std::sqrt(v->real);
             break;
-          case 12:
+          case GIB_RT_ABS:
             result->real = std::fabs(v->real);
             break;
-          case 13:
+          case GIB_RT_FLOOR:
             result->real = std::floor(v->real);
             break;
-          case 14:
+          case GIB_RT_CEIL:
             result->real = std::ceil(v->real);
             break;
-          case 15:
+          case GIB_RT_POW:
             result->real = std::pow(v->real, a->real);
             break;
           default:
@@ -563,9 +552,9 @@ extern "C"
       {
         if (step == 0)
           gib_panic(6);
-        const int64_t maximum = kind == I64 ? INT64_MAX : kind == U32 ? UINT32_MAX : INT32_MAX;
-        const int64_t minimum = kind == I64 ? INT64_MIN : kind == U32 ? 0 : INT32_MIN;
-        auto *result = make(List);
+        const int64_t maximum = kind == GIB_RT_I64 ? INT64_MAX : kind == GIB_RT_U32 ? UINT32_MAX : INT32_MAX;
+        const int64_t minimum = kind == GIB_RT_I64 ? INT64_MIN : kind == GIB_RT_U32 ? 0 : INT32_MIN;
+        auto *result = make(GIB_RT_LIST);
         auto current = first;
         while (step > 0 ? (inclusive ? current <= last : current < last)
                         : (inclusive ? current >= last : current > last))
@@ -605,7 +594,7 @@ extern "C"
           gib_panic(7);
         result += '\n';
         auto *stream = error ? stderr : stdout;
-        if (std::fwrite(result.data(), 1, result.size(), stream) != result.size())
+        if (std::fwrite(result.data(), 1, result.size(), stream) != result.size() || std::fflush(stream) != 0)
           gib_panic(9);
       });
   }

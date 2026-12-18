@@ -43,6 +43,7 @@ add_library(gibc_core STATIC
     src/lexer/literal.cpp
 )
 target_include_directories(gibc_core PUBLIC include)
+target_include_directories(gibc_core PRIVATE runtime)
 
 add_executable(gibc src/main.cpp)
 target_link_libraries(gibc PRIVATE gibc_core CLI11::CLI11)

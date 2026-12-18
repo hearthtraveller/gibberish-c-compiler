@@ -8,7 +8,7 @@ namespace gibc::semantic
   using namespace ast;
   using K = ValueKind;
 
-  TypeRef Analyzer::hint(Expr &expr)
+  TypeRef Analyzer::hint(Expr &expr, bool defaults)
   {
     if (auto *v = dynamic_cast<VariableExpr *>(&expr))
     {
@@ -16,7 +16,7 @@ namespace gibc::semantic
       return symbol ? symbol->type : TypeRef{};
     }
     if (dynamic_cast<IntegerLiteral *>(&expr))
-      return valueType(K::I32);
+      return defaults ? valueType(K::I32) : TypeRef{};
     if (dynamic_cast<FloatLiteral *>(&expr))
       return valueType(K::F64);
     if (dynamic_cast<StringLiteral *>(&expr))
@@ -28,7 +28,7 @@ namespace gibc::semantic
     if (auto *v = dynamic_cast<ListExpr *>(&expr))
     {
       for (auto &item : v->elements)
-        if (auto element = hint(*item))
+        if (auto element = hint(*item, defaults))
           return valueType(K::List, {element});
     }
     if (auto *v = dynamic_cast<TupleExpr *>(&expr))
@@ -36,7 +36,7 @@ namespace gibc::semantic
       std::vector<TypeRef> types;
       for (auto &item : v->elements)
       {
-        auto t = hint(*item);
+        auto t = hint(*item, defaults);
         if (!t)
           return {};
         types.push_back(t);
@@ -45,6 +45,20 @@ namespace gibc::semantic
     }
     if (auto *v = dynamic_cast<CastExpr *>(&expr))
       return type(*v->target);
+    if (auto *v = dynamic_cast<UnaryExpr *>(&expr))
+      return v->op == UnaryOp::Not ? valueType(K::Bool) : hint(*v->operand, defaults);
+    if (auto *v = dynamic_cast<BinaryExpr *>(&expr))
+    {
+      if (v->op >= BinaryOp::Lt)
+        return valueType(K::Bool);
+      if (auto t = hint(*v->left, false))
+        return t;
+      if (auto t = hint(*v->right, false))
+        return t;
+      return defaults ? hint(*v->left, true) : TypeRef{};
+    }
+    if (auto *v = dynamic_cast<BlockExpr *>(&expr))
+      return v->body.tail ? hint(*v->body.tail, defaults) : TypeRef{};
     if (auto *v = dynamic_cast<CallExpr *>(&expr))
     {
       if (auto *name = dynamic_cast<VariableExpr *>(v->callee.get()))
@@ -58,10 +72,10 @@ namespace gibc::semantic
     {
       for (auto &branch : v->branches)
         if (branch.body.tail)
-          if (auto t = hint(*branch.body.tail))
+          if (auto t = hint(*branch.body.tail, defaults))
             return t;
       if (v->otherwise && v->otherwise->tail)
-        return hint(*v->otherwise->tail);
+        return hint(*v->otherwise->tail, defaults);
     }
     return {};
   }
@@ -69,31 +83,69 @@ namespace gibc::semantic
   TypeRef Analyzer::expression(Expr &expr, TypeRef expected)
   {
     auto result = infer(expr, expected);
-    require(result, expected, expr.range);
+    auto exits = [](const ExprPtr &child)
+    {
+      return child && child->alwaysExits;
+    };
+    bool stops = false;
+    if (const auto *v = dynamic_cast<const UnaryExpr *>(&expr))
+      stops = exits(v->operand);
+    if (const auto *v = dynamic_cast<const CastExpr *>(&expr))
+      stops = exits(v->operand);
+    if (const auto *v = dynamic_cast<const CallExpr *>(&expr))
+      for (const auto &arg : v->arguments)
+        stops = stops || exits(arg);
+    if (const auto *v = dynamic_cast<const ListExpr *>(&expr))
+      for (const auto &item : v->elements)
+        stops = stops || exits(item);
+    if (const auto *v = dynamic_cast<const TupleExpr *>(&expr))
+      for (const auto &item : v->elements)
+        stops = stops || exits(item);
+    if (const auto *v = dynamic_cast<const RecordExpr *>(&expr))
+      for (const auto &field : v->fields)
+        stops = stops || exits(field.value);
+    if (const auto *v = dynamic_cast<const StructExpr *>(&expr))
+      for (const auto &field : v->fields)
+        stops = stops || exits(field.value);
+    if (const auto *v = dynamic_cast<const RecordVariantExpr *>(&expr))
+      for (const auto &field : v->payload.fields)
+        stops = stops || exits(field.value);
+    if (const auto *v = dynamic_cast<const IndexExpr *>(&expr))
+      stops = exits(v->object) || exits(v->index);
+    if (const auto *v = dynamic_cast<const RangeExpr *>(&expr))
+      stops = exits(v->start) || exits(v->end) || exits(v->step);
+    if (const auto *v = dynamic_cast<const DictExpr *>(&expr))
+      for (const auto &entry : v->entries)
+        stops = stops || exits(entry.key) || exits(entry.value);
+    require(stops ? valueType(K::Never) : result, expected, expr.range);
     validateKey(result, expr.range);
     expr.inferredType = result;
-    return result;
+    expr.alwaysExits = stops || result->kind == K::Never;
+    return stops ? valueType(K::Never) : result;
   }
 
   TypeRef Analyzer::binary(BinaryExpr &v, TypeRef expected)
   {
     if (v.op == BinaryOp::And || v.op == BinaryOp::Or)
     {
-      expression(*v.left, valueType(K::Bool));
+      const auto left = expression(*v.left, valueType(K::Bool));
       expression(*v.right, valueType(K::Bool));
-      return valueType(K::Bool);
+      return left->kind == K::Never ? left : valueType(K::Bool);
     }
     const bool compare = v.op >= BinaryOp::Lt && v.op <= BinaryOp::Ne;
     auto context = compare ? TypeRef{} : expected;
     if (!context)
     {
-      context = hint(*v.left);
-      if (dynamic_cast<IntegerLiteral *>(v.left.get()) || dynamic_cast<UnaryExpr *>(v.left.get()))
-        if (auto right = hint(*v.right))
-          context = right;
+      context = hint(*v.left, false);
+      if (!context)
+        context = hint(*v.right, false);
+      if (!context)
+        context = hint(*v.left);
     }
     const auto left = expression(*v.left, context);
-    expression(*v.right, left);
+    const auto right = expression(*v.right, left->kind == K::Never ? context : left);
+    if (left->kind == K::Never || right->kind == K::Never)
+      return valueType(K::Never);
     if (v.op == BinaryOp::Eq || v.op == BinaryOp::Ne)
       return valueType(K::Bool);
     if (compare)
@@ -150,7 +202,12 @@ namespace gibc::semantic
     if (dynamic_cast<UnitLiteral *>(&expr))
       return valueType(K::Unit);
     if (auto *v = dynamic_cast<VariableExpr *>(&expr))
-      return variable(v->name);
+    {
+      const auto t = variable(v->name);
+      if (t->kind == K::Function)
+        fail(v->range, "function names must be called directly");
+      return t;
+    }
     if (auto *v = dynamic_cast<SelfExpr *>(&expr))
     {
       if (!receiverType)
@@ -179,7 +236,9 @@ namespace gibc::semantic
         return t;
       }
       const auto t = expression(*v->operand, expected);
-      if ((!integerType(t) || t->kind == K::U32) && t->kind != K::F64)
+      if (t->kind == K::Never)
+        return t;
+      if (!integerType(t) && t->kind != K::F64)
         fail(v->range, "invalid negation");
       return t;
     }
@@ -187,6 +246,8 @@ namespace gibc::semantic
     {
       const auto from = expression(*v->operand);
       const auto to = type(*v->target);
+      if (from->kind == K::Never)
+        return from;
       if (!sameType(from, to) && (!scalarType(from) || !scalarType(to)))
         fail(v->range, "invalid cast");
       return to;
@@ -198,7 +259,9 @@ namespace gibc::semantic
     if (auto *v = dynamic_cast<IfExpr *>(&expr))
     {
       TypeRef result;
-      auto context = expected ? expected : hint(expr);
+      auto context = expected ? expected : hint(expr, false);
+      if (!context)
+        context = hint(expr);
       for (auto &branch : v->branches)
       {
         expression(*branch.condition, valueType(K::Bool));
@@ -229,6 +292,10 @@ namespace gibc::semantic
       TypeRef element;
       if (expected && expected->kind == K::List)
         element = expected->elements[0];
+      if (!element)
+        for (auto &item : v->elements)
+          if ((element = hint(*item, false)))
+            break;
       if (!element)
         for (auto &item : v->elements)
           if ((element = hint(*item)))
@@ -262,8 +329,11 @@ namespace gibc::semantic
         fail(v->range, "tuple arity mismatch");
       std::vector<TypeRef> elements;
       for (size_t i = 0; i < v->elements.size(); ++i)
-        elements.push_back(
-          expression(*v->elements[i], expected && expected->kind == K::Tuple ? expected->elements[i] : TypeRef{}));
+      {
+        const auto context = expected && expected->kind == K::Tuple ? expected->elements[i] : TypeRef{};
+        const auto member = expression(*v->elements[i], context);
+        elements.push_back(member->kind == K::Never ? (context ? context : valueType(K::Unit)) : member);
+      }
       return valueType(K::Tuple, std::move(elements));
     }
     if (auto *v = dynamic_cast<RecordExpr *>(&expr))
@@ -275,8 +345,11 @@ namespace gibc::semantic
       }
       std::map<std::string, TypeRef> sorted;
       for (auto &field : v->fields)
-        if (!sorted.emplace(field.field.text, expression(*field.value)).second)
+      {
+        const auto member = expression(*field.value);
+        if (!sorted.emplace(field.field.text, member->kind == K::Never ? valueType(K::Unit) : member).second)
           fail(field.range, "duplicate record field");
+      }
       std::vector<std::string> names;
       std::vector<TypeRef> types;
       for (const auto &[name, t] : sorted)

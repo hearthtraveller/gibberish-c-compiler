@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ir/generator.hpp"
+#include "runtime.h"
 
 #include <set>
 #include <sstream>

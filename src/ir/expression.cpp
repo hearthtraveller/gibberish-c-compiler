@@ -12,6 +12,8 @@ namespace gibc::ir
 
   std::string FunctionEmitter::box(Value v)
   {
+    if (terminated)
+      return "null";
     const auto kind = v.type->kind;
     if (kind == K::F64)
       return runtime("ptr", "gib_rt_float", {{"double", v.name}});
@@ -41,6 +43,8 @@ namespace gibc::ir
 
   Value FunctionEmitter::unbox(const std::string &object, TypeRef t)
   {
+    if (terminated)
+      return {t, "poison"};
     if (t->kind == K::Unit)
       return {t, "zeroinitializer"};
     if (t->kind == K::F64)
@@ -69,6 +73,8 @@ namespace gibc::ir
 
   Value FunctionEmitter::element(Value v, size_t index, TypeRef t)
   {
+    if (terminated)
+      return {t, "poison"};
     if (v.type->kind == K::Tuple || v.type->kind == K::Record)
       return {t, instruction("extractvalue " + llvmType(v.type) + " " + v.name + ", " + std::to_string(index))};
     return unbox(runtime("ptr", "gib_rt_field", {{"ptr", v.name}, {"i32", std::to_string(index)}}), t);
@@ -76,6 +82,8 @@ namespace gibc::ir
 
   Value FunctionEmitter::cast(Value v, TypeRef target)
   {
+    if (terminated)
+      return {target, "poison"};
     if (sameType(v.type, target))
       return {target, v.name};
     const auto object = box(v);
@@ -89,11 +97,12 @@ namespace gibc::ir
     Value result{t, "zeroinitializer"};
     if (t->kind == K::List)
     {
-      result.name = runtime("ptr", "gib_rt_object", {{"i32", "8"}, {"i64", "0"}, {"i32", "0"}});
+      result.name = runtime("ptr", "gib_rt_object", {{"i32", std::to_string(GIB_RT_LIST)}, {"i64", "0"}, {"i32", "0"}});
       for (const auto &item : elements)
       {
         const auto value = box(expression(*item));
-        runtime("ptr", "gib_rt_method", {{"ptr", result.name}, {"i32", "3"}, {"ptr", value}, {"ptr", "null"}});
+        runtime("ptr", "gib_rt_method",
+                {{"ptr", result.name}, {"i32", std::to_string(GIB_RT_PUSH)}, {"ptr", value}, {"ptr", "null"}});
       }
     }
     else
@@ -135,6 +144,8 @@ namespace gibc::ir
 
   Value FunctionEmitter::binary(BinaryOp op, Value left, Value right)
   {
+    if (terminated)
+      return {valueType(K::Never), "poison"};
     const auto t = left.type;
     const auto lt = llvmType(t);
     const bool fp = t->kind == K::F64;
@@ -222,7 +233,8 @@ namespace gibc::ir
     {
       const auto format = expression(*v.arguments[0]);
       const auto args =
-        runtime("ptr", "gib_rt_object", {{"i32", "8"}, {"i64", "0"}, {"i32", std::to_string(v.arguments.size() - 1)}});
+        runtime("ptr", "gib_rt_object",
+                {{"i32", std::to_string(GIB_RT_LIST)}, {"i64", "0"}, {"i32", std::to_string(v.arguments.size() - 1)}});
       for (size_t i = 1; i < v.arguments.size(); ++i)
       {
         const auto value = box(expression(*v.arguments[i]));
@@ -244,9 +256,10 @@ namespace gibc::ir
     }
     if (v.resolvedKind == CallExpr::Kind::Variant)
     {
-      const auto object = runtime(
-        "ptr", "gib_rt_object",
-        {{"i32", "13"}, {"i64", std::to_string(v.resolvedTarget)}, {"i32", std::to_string(v.arguments.size())}});
+      const auto object = runtime("ptr", "gib_rt_object",
+                                  {{"i32", std::to_string(GIB_RT_ENUM)},
+                                   {"i64", std::to_string(v.resolvedTarget)},
+                                   {"i32", std::to_string(v.arguments.size())}});
       for (size_t i = 0; i < v.arguments.size(); ++i)
       {
         const auto value = box(expression(*v.arguments[i]));
@@ -259,6 +272,8 @@ namespace gibc::ir
       args.push_back(expression(*dynamic_cast<const MemberExpr &>(*v.callee).object));
     for (const auto &arg : v.arguments)
       args.push_back(expression(*arg));
+    if (terminated)
+      return {t, "poison"};
     std::string code = "call " + llvmType(t, true) + " " + functionName(v.resolvedTarget) + "(";
     for (size_t i = 0; i < args.size(); ++i)
     {
@@ -320,6 +335,8 @@ namespace gibc::ir
     if (const auto *v = dynamic_cast<const BinaryExpr *>(&expr))
     {
       auto left = expression(*v->left);
+      if (terminated)
+        return {t, "poison"};
       if (v->op == BinaryOp::And || v->op == BinaryOp::Or)
       {
         const auto saved = scratch(t), rhs = label(), end = label();
@@ -367,7 +384,8 @@ namespace gibc::ir
     }
     if (const auto *v = dynamic_cast<const DictExpr *>(&expr))
     {
-      const auto object = runtime("ptr", "gib_rt_object", {{"i32", "9"}, {"i64", "0"}, {"i32", "0"}});
+      const auto object =
+        runtime("ptr", "gib_rt_object", {{"i32", std::to_string(GIB_RT_DICT)}, {"i64", "0"}, {"i32", "0"}});
       for (const auto &entry : v->entries)
       {
         const auto key = box(expression(*entry.key)), value = box(expression(*entry.value));
@@ -379,6 +397,8 @@ namespace gibc::ir
     {
       const auto from = expression(*v->start), to = expression(*v->end);
       const auto step = v->step ? expression(*v->step) : Value{from.type, "1"};
+      if (terminated)
+        return {t, "poison"};
       auto wide = [&](const Value &value)
       {
         if (value.type->kind == K::I64)

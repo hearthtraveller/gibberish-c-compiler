@@ -11,12 +11,17 @@
 - 生成赋值、短路、分支、循环、函数、聚合值、方法、枚举和匹配的 LLVM IR。标量使用原生类型，元组和记录使用聚合值，容器边界显式装箱；遍历在正常结束、break 和 return 路径配对释放保护。
 - 编译驱动检测输出流写入与刷新失败，失败返回非零状态。
 - `semantic::analyze` 返回语义模型，`ir::generate` 消费模型，库调用方需同步迁移这两个接口。
+- 新增独立验收脚本 `scripts/verify_m6.py`。函数返回、嵌套遍历和递归容器的实际行为不易仅靠静态推理，因此保留状态与退出码验收；不引入测试框架，不断言用户展示文案或 IR 排版。
+- 运行时操作编号由 C ABI 头文件集中定义，编译阶段检查静态类型与装箱类型编号一致。字典暂为线性查找；局部上下文推断尚未覆盖规范中的所有组合，不能把里程碑通过视为完整语言实现。
 
 ## 验收
 
 - `cmake -S . -B build`、`cmake --build build --parallel 6`：通过，生成 `build/libgib_runtime.a`。
 - 临时 C++ 验收程序链接运行时，断言 Unicode 长度与索引、浅复制、内容比较、遍历时更新已有键及循环引用比较：通过。辅助产物位于忽略目录 `.cache/m6/`。
 - 17 个原始示例均通过 `--ir`、`llvm-as`、`opt -passes=verify -disable-output`；用 Clang++ 19.1.1、`-O0` 链接运行时后全部返回 0。人工检查 M6.1 报告为 2 篇活动、0 篇归档、20 个正文字符，学习标签计数为 2。
-- 优化后运行与错误路径验收进行中。
+- `python scripts/verify_m6.py`：17 个里程碑状态验收、21 个复杂语义场景、23 个运行时错误与 22 个静态错误全部通过。61 份可执行模块分别经 `llvm-as`、verifier、`mem2reg,verify`，以 `-O0`、`-O2` 编译，共 122 次执行；非法输入在 `--check`、`--ir` 下共 44 次均失败，且标准输出为空。场景包括求值顺序、表达式内部返回、递归调用、遍历清理、Unicode 与内嵌 NUL、浅复制、循环内容比较、NaN 字典键及整数边界。
+- `cmake -S . -B .cache/m6-clang-build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release`、构建及安装到 `.cache/m6-install`：通过。用安装的编译器和运行时库重新生成、校验、链接并执行带最终状态验收的 M6.1：通过。
+- 用失败的输出流调用驱动，得到退出码 1、输出流失败、输出字节数 0，修复此前误报成功。
+- 自有 C/C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --check`：通过。
 
 贡献者：Churk_Ben，Codex 协助。关联 PR：尚未创建。

@@ -52,6 +52,8 @@ namespace gibc::ir
       }
       else
         throw std::logic_error("unsupported checked assignment target");
+      if (terminated)
+        return;
       if (v->op != AssignOp::Assign)
       {
         const auto old =
@@ -104,6 +106,8 @@ namespace gibc::ir
       jump(condition);
       start(condition);
       const auto test = expression(*v->condition);
+      if (terminated)
+        return;
       branch(test.name, contents, exit);
       start(contents);
       loops.push_back({exit, condition, {}});
@@ -128,6 +132,8 @@ namespace gibc::ir
     if (const auto *v = dynamic_cast<const ForInStmt *>(&stmt))
     {
       const auto iterable = expression(*v->iterable);
+      if (terminated)
+        return;
       const auto condition = label(), contents = label(), advance = label(), exit = label();
       const auto i32 = valueType(K::I32);
       const auto index = scratch(i32);
@@ -168,6 +174,8 @@ namespace gibc::ir
     {
       const auto yes = label(), no = label();
       const auto condition = expression(*branchSyntax.condition);
+      if (terminated)
+        return {t, "poison"};
       branch(condition.name, yes, no);
       start(yes);
       const auto value = block(branchSyntax.body);
@@ -272,6 +280,8 @@ namespace gibc::ir
   Value FunctionEmitter::match(const MatchExpr &v)
   {
     const auto subject = expression(*v.subject), t = Value{v.inferredType, {}};
+    if (terminated)
+      return t;
     const bool valued = t.type->kind != K::Unit && t.type->kind != K::Never;
     const auto saved = valued ? scratch(t.type) : std::string{};
     const auto end = label();
@@ -282,9 +292,12 @@ namespace gibc::ir
       if (arm.guard)
       {
         const auto guardValue = expression(*arm.guard);
-        const auto success = label();
-        branch(guardValue.name, success, next);
-        start(success);
+        if (!terminated)
+        {
+          const auto success = label();
+          branch(guardValue.name, success, next);
+          start(success);
+        }
       }
       const auto value = expression(*arm.result);
       if (valued && !terminated)

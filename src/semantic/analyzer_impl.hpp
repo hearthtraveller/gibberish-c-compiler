@@ -21,7 +21,7 @@ namespace gibc::semantic
     void validateKey(const ast::TypeRef &type, SourceRange range) const;
     void declare(ast::Name &name, ast::TypeRef type, bool isMutable, SymbolKind kind = SymbolKind::Local);
     ast::TypeRef variable(ast::Name &name, bool writing = false);
-    ast::TypeRef hint(ast::Expr &expr);
+    ast::TypeRef hint(ast::Expr &expr, bool defaults = true);
     ast::TypeRef expression(ast::Expr &expr, ast::TypeRef expected = {});
     ast::TypeRef infer(ast::Expr &expr, ast::TypeRef expected);
     ast::TypeRef binary(ast::BinaryExpr &expr, ast::TypeRef expected);

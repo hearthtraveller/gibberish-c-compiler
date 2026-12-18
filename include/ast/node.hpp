@@ -35,6 +35,7 @@ namespace gibc::ast
     using Node::Node;
 
     TypeRef inferredType;
+    bool alwaysExits = false;
   };
 
   struct Pattern : Node

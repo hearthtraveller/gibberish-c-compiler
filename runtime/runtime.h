@@ -7,6 +7,44 @@ extern "C"
 {
 #endif
 
+  enum GibRuntimeKind
+  {
+    GIB_RT_I32,
+    GIB_RT_U32,
+    GIB_RT_I64,
+    GIB_RT_F64,
+    GIB_RT_BOOL,
+    GIB_RT_CHAR,
+    GIB_RT_STR,
+    GIB_RT_UNIT,
+    GIB_RT_LIST,
+    GIB_RT_DICT,
+    GIB_RT_TUPLE,
+    GIB_RT_RECORD,
+    GIB_RT_STRUCT,
+    GIB_RT_ENUM
+  };
+
+  enum GibRuntimeMethod
+  {
+    GIB_RT_LEN,
+    GIB_RT_CONTAINS,
+    GIB_RT_SPLIT,
+    GIB_RT_PUSH,
+    GIB_RT_POP,
+    GIB_RT_INSERT,
+    GIB_RT_REMOVE,
+    GIB_RT_CLONE,
+    GIB_RT_KEYS,
+    GIB_RT_VALUES,
+    GIB_RT_TO_STR,
+    GIB_RT_SQRT,
+    GIB_RT_ABS,
+    GIB_RT_FLOOR,
+    GIB_RT_CEIL,
+    GIB_RT_POW
+  };
+
   // 对象句柄只由运行时解读，标量在容器和格式化边界装箱。
   void *gib_rt_integer(int64_t value, int32_t kind);
   void *gib_rt_float(double value);

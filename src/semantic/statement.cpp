@@ -1,5 +1,7 @@
 #include "analyzer_impl.hpp"
 
+#include "runtime.h"
+
 #include <algorithm>
 
 namespace gibc::semantic
@@ -87,75 +89,77 @@ namespace gibc::semantic
       v.resolvedTarget = found->second;
       return fn.result;
     }
-    static const std::vector<std::string> methods = {"len",    "contains", "split", "push",   "pop",    "insert",
-                                                     "remove", "clone",    "keys",  "values", "to_str", "sqrt",
-                                                     "abs",    "floor",    "ceil",  "pow"};
-    const auto found = std::find(methods.begin(), methods.end(), name);
+    static const std::map<std::string, int> methods = {
+      {"len", GIB_RT_LEN},   {"contains", GIB_RT_CONTAINS}, {"split", GIB_RT_SPLIT},   {"push", GIB_RT_PUSH},
+      {"pop", GIB_RT_POP},   {"insert", GIB_RT_INSERT},     {"remove", GIB_RT_REMOVE}, {"clone", GIB_RT_CLONE},
+      {"keys", GIB_RT_KEYS}, {"values", GIB_RT_VALUES},     {"to_str", GIB_RT_TO_STR}, {"sqrt", GIB_RT_SQRT},
+      {"abs", GIB_RT_ABS},   {"floor", GIB_RT_FLOOR},       {"ceil", GIB_RT_CEIL},     {"pow", GIB_RT_POW}};
+    const auto found = methods.find(name);
     if (found == methods.end())
       fail(v.range, "unknown builtin method");
-    const auto id = static_cast<size_t>(found - methods.begin());
+    const auto id = found->second;
     std::vector<TypeRef> params;
     TypeRef result = valueType(K::Unit);
     const bool list = receiver->kind == K::List, dict = receiver->kind == K::Dict, str = receiver->kind == K::Str;
     switch (id)
     {
-    case 0:
+    case GIB_RT_LEN:
       if (!list && !dict && !str)
         fail(v.range, "len requires a container or string");
       result = valueType(K::I32);
       break;
-    case 1:
+    case GIB_RT_CONTAINS:
       if (!list && !dict && !str)
         fail(v.range, "contains requires a container or string");
       params = {str ? valueType(K::Str) : receiver->elements[0]};
       result = valueType(K::Bool);
       break;
-    case 2:
+    case GIB_RT_SPLIT:
       if (!str)
         fail(v.range, "split requires a string");
       params = {valueType(K::Str)};
       result = valueType(K::List, {valueType(K::Str)});
       break;
-    case 3:
+    case GIB_RT_PUSH:
       if (!list)
         fail(v.range, "push requires a list");
       params = {receiver->elements[0]};
       break;
-    case 4:
+    case GIB_RT_POP:
       if (!list)
         fail(v.range, "pop requires a list");
       result = receiver->elements[0];
       break;
-    case 5:
+    case GIB_RT_INSERT:
       if (!list)
         fail(v.range, "insert requires a list");
       params = {valueType(K::I32), receiver->elements[0]};
       break;
-    case 6:
+    case GIB_RT_REMOVE:
       if (!list && !dict)
         fail(v.range, "remove requires a container");
       params = {list ? valueType(K::I32) : receiver->elements[0]};
       if (list)
         result = receiver->elements[0];
       break;
-    case 7:
+    case GIB_RT_CLONE:
       if (!list && !dict)
         fail(v.range, "clone requires a container");
       result = receiver;
       break;
-    case 8:
-    case 9:
+    case GIB_RT_KEYS:
+    case GIB_RT_VALUES:
       if (!dict)
         fail(v.range, "keys and values require a dictionary");
-      result = valueType(K::List, {receiver->elements[id == 8 ? 0 : 1]});
+      result = valueType(K::List, {receiver->elements[id == GIB_RT_KEYS ? 0 : 1]});
       break;
-    case 10:
+    case GIB_RT_TO_STR:
       result = valueType(K::Str);
       break;
     default:
       if (receiver->kind != K::F64)
         fail(v.range, "math method requires f64");
-      if (id == 15)
+      if (id == GIB_RT_POW)
         params = {valueType(K::F64)};
       result = receiver;
       break;
@@ -223,11 +227,11 @@ namespace gibc::semantic
     if (auto *v = dynamic_cast<AssignStmt *>(&stmt))
     {
       const auto t = target(*v->target);
-      expression(*v->value, t);
+      const auto value = expression(*v->value, t);
       if (v->op != AssignOp::Assign && !integerType(t) && t->kind != K::F64 &&
           !(v->op == AssignOp::Add && t->kind == K::Str))
         fail(v->range, "invalid compound assignment");
-      return true;
+      return value->kind != K::Never;
     }
     if (auto *v = dynamic_cast<ExprStmt *>(&stmt))
       return expression(*v->expression)->kind != K::Never;
