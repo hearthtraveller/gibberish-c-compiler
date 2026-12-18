@@ -14,6 +14,9 @@
 
 - `cmake --build build --parallel 6`：通过。
 - `python scripts/verify_input.py` 首轮通过普通与强制回收下的输入、EOF、末尾无换行、CR/LF/CRLF、Unicode/NUL、长行、跨回收保留和 M8.1 状态验收；另验证提示刷新后才送入下一行的分步交互，以及独立隐藏 Windows 控制台中的中文、emoji、空行、Ctrl+Z 与代码页保持。
-- 完整回归、读取失败及安装验收进行中。
+- 完整 `python scripts/verify_input.py`：普通与强制回收下、`-O0` 与 `-O2` 共 60 次模块执行、4 次分步交互均通过；4 个静态错误在两种检查模式下共 8 次被拒绝且无部分 IR 输出。独立隐藏控制台验证与关闭输入句柄后的读取失败验证均通过，读取失败返回 1。
+- `python scripts/verify_completeness.py`：原有全部阶段回归通过，含 218 次程序执行、60 次静态拒绝和 C ABI 回收验收。原 `examples/m6.1.gib` 无差异。
+- 新目录 `.cache/input-clang-build` 使用 Clang/Clang++ 19.1.1 构建 Release 并安装至 `.cache/input-install`：通过。安装的编译器与运行时在强制回收下、`-O0` 与 `-O2` 执行 M8.1 命令流，最终笔记状态正确；安装版运行时也通过实际 Windows 控制台与读取失败验证。
+- `build/m8.exe` 已生成。自有 C/C++ 文件的 `clang-format --dry-run --Werror`、`git diff --check` 和 Python 语法检查通过。辅助产物位于忽略目录 `.cache/` 和 `build/`。
 
 贡献者：Churk_Ben，Codex 协助。关联 PR：尚未创建。

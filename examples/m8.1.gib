@@ -1,0 +1,255 @@
+// M8.1：交互式笔记管理，按行输入命令，支持 help、quit 和输入结束。
+// 笔记只保存在本次会话；以 | 分隔字段、逗号分隔标签，字段不能包含 | 或换行。
+// add|标题|正文|标签；edit|编号|标题|正文|标签；delete、archive、restore 后接编号。
+// find|关键词；tag|标签；list、stats、export、quit 无参数。搜索和标签筛选不包含归档笔记。
+struct Note {
+    title: str,
+    body: str,
+    tags: list<str>,
+    archived: bool,
+}
+
+struct Notebook {
+    notes: dict<i32, Note>,
+    next_id: i32,
+}
+
+enum Command {
+    Add |title: str, body: str, tags: list<str>|,
+    Edit |id: i32, title: str, body: str, tags: list<str>|,
+    Delete(i32,),
+    Archive(i32, bool),
+    Find(str,),
+    Tag(str,),
+    List(),
+    Help(),
+    Stats(),
+    Export(),
+    Quit(),
+    Invalid(str,),
+}
+
+fn parse_tags(text: str) -> list<str> {
+    let tags: list<str> = [];
+    for tag in text.split(",") {
+        if tag == "" || tags.contains(tag) { continue; }
+        tags.push(tag);
+    }
+    tags
+}
+
+// 编号接受一至九位十进制数字；无效输入返回 -1。
+fn parse_id(text: str) -> i32 {
+    if text.len() == 0 || text.len() > 9 { return -1; }
+    var id = 0;
+    for c in text {
+        let digit = match c {
+            '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4,
+            '5' => 5, '6' => 6, '7' => 7, '8' => 8, '9' => 9,
+            _ => { return -1; },
+        };
+        id = id * 10 + digit;
+    }
+    if id > 0 { id } else { -1 }
+}
+
+fn parse_command(line: str) -> Command {
+    let parts = line.split("|");
+    let name = parts[0];
+    match name {
+        "add" if parts.len() == 4 && parts[1] != "" => {
+            Command::Add |title: parts[1], body: parts[2], tags: parse_tags(parts[3])|
+        },
+        "edit" if parts.len() == 5 && parts[2] != "" => {
+            let id = parse_id(parts[1]);
+            if id < 1 { return Command::Invalid("笔记编号无效",); }
+            Command::Edit |id, title: parts[2], body: parts[3], tags: parse_tags(parts[4])|
+        },
+        action if parts.len() == 2 && (action == "delete" || action == "archive" || action == "restore") => {
+            let id = parse_id(parts[1]);
+            if id < 1 { return Command::Invalid("笔记编号无效",); }
+            if action == "delete" { Command::Delete(id,) }
+            else { Command::Archive(id, action == "archive") }
+        },
+        "find" if parts.len() == 2 => Command::Find(parts[1],),
+        "tag" if parts.len() == 2 => Command::Tag(parts[1],),
+        "list" if parts.len() == 1 => Command::List(),
+        "help" if parts.len() == 1 => Command::Help(),
+        "stats" if parts.len() == 1 => Command::Stats(),
+        "export" if parts.len() == 1 => Command::Export(),
+        "quit" if parts.len() == 1 => Command::Quit(),
+        _ => Command::Invalid("未知命令、参数数量错误或标题为空",),
+    }
+}
+
+fn preview(text: str, var limit: i32) -> str {
+    if limit < 0 { limit = 0; }
+    var result = "";
+    var i = 0;
+    while i < text.len() && i < limit {
+        let c = text[i];
+        result += if c == '\n' || c == '\t' { " " } else { c.to_str() };
+        i += 1;
+    }
+    if i < text.len() { result += "…"; }
+    result
+}
+
+impl Notebook {
+    fn new() -> Notebook {
+        Notebook { notes: {:}, next_id: 1 }
+    }
+
+    fn add(self, title: str, body: str, tags: list<str>) -> i32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.notes[id] = Note { title, body, tags, archived: false };
+        id
+    }
+
+    fn edit(self, id: i32, title: str, body: str, tags: list<str>) -> bool {
+        if !self.notes.contains(id) { return false; }
+        let note = self.notes[id];
+        note.title = title;
+        note.body = body;
+        note.tags = tags;
+        true
+    }
+
+    fn delete(self, id: i32) -> bool {
+        if !self.notes.contains(id) { return false; }
+        self.notes.remove(id);
+        true
+    }
+
+    fn archive(self, id: i32, hidden: bool) -> bool {
+        if !self.notes.contains(id) { return false; }
+        self.notes[id].archived = hidden;
+        true
+    }
+
+    // 空关键词和空标签不限制结果，结果保留笔记的创建顺序。
+    fn select(self, keyword: str, tag: str, include_archived: bool) -> list<i32> {
+        let ids: list<i32> = [];
+        for (id, note) in self.notes {
+            if note.archived && !include_archived { continue; }
+            if keyword != "" && !note.title.contains(keyword) && !note.body.contains(keyword) { continue; }
+            if tag != "" && !note.tags.contains(tag) { continue; }
+            ids.push(id);
+        }
+        ids
+    }
+
+    fn show(self, ids: list<i32>) {
+        if ids.len() == 0 {
+            print("没有匹配的笔记");
+            return;
+        }
+        let page_size = 2;
+        for start in 0..ids.len():page_size {
+            let end = {
+                let next = start + page_size;
+                if next < ids.len() { next } else { ids.len() }
+            };
+            print("第 {} 页", start / page_size + 1);
+            for i in start..end {
+                let id = ids[i];
+                let note = self.notes[id];
+                let status = if note.archived { "归档" }
+                    elif note.body == "" { "草稿" }
+                    else { "活动" };
+                print("[{}] {}（{}）\n  {}", id, note.title, status, preview(note.body, 12));
+            }
+        }
+    }
+
+    fn summary(self) -> |active: i32, archived: i32, characters: i64| {
+        var active = 0;
+        var archived = 0;
+        var characters: i64 = 0;
+        for (_, note) in self.notes {
+            if note.archived { archived += 1; } else { active += 1; }
+            characters += note.body.len() as i64;
+        }
+        |active, archived, characters|
+    }
+
+    fn report(self) {
+        let |active, archived, characters| = self.summary();
+        let total = active + archived;
+        let average = if total == 0 { 0.0 } else { characters as f64 / total as f64 };
+        print("活动 {}，归档 {}，正文字符 {}，平均长度 {}", active, archived, characters, average);
+        let counts: dict<str, i32> = {:};
+        for (_, note) in self.notes {
+            for tag in note.tags {
+                if counts.contains(tag) { counts[tag] += 1; }
+                else { counts[tag] = 1; }
+            }
+        }
+        for (tag, count) in counts { print("标签 {}：{} 篇", tag, count); }
+    }
+
+    // 导出包含归档笔记；正文按 Markdown 原样输出。
+    fn export_markdown(self) {
+        for (id, note) in self.notes {
+            let Note { title, body, tags, archived } = note;
+            var labels = "";
+            for tag in tags {
+                if labels != "" { labels += ", "; }
+                labels += tag;
+            }
+            let status = if archived { "归档" } else { "活动" };
+            print("# {}\n\n编号：{} | 状态：{} | 标签：{}\n\n{}\n", title, id, status, labels, body);
+        }
+    }
+}
+
+fn report_change(id: i32, changed: bool) {
+    if changed { print("已更新笔记 {}", id); }
+    else { error("笔记 {} 不存在", id); }
+}
+
+fn show_help() {
+    print("每行输入一条命令，字段用 | 分隔，标签用逗号分隔：");
+    print("  add|标题|正文|标签    新增笔记");
+    print("  edit|编号|标题|正文|标签    修改笔记");
+    print("  delete|编号    删除笔记");
+    print("  archive|编号 / restore|编号    归档或恢复");
+    print("  find|关键词 / tag|标签    搜索或按标签筛选");
+    print("  list / stats / export    浏览、统计或输出 Markdown");
+    print("  help / quit    显示帮助或退出");
+}
+
+fn execute(book: Notebook, command: Command) -> bool {
+    match command {
+        Command::Add |title, body, tags| => {
+            let id = book.add(title, body, tags);
+            print("已新增笔记 {}", id);
+        },
+        Command::Edit |id, title, body, tags| => report_change(id, book.edit(id, title, body, tags)),
+        Command::Delete(id,) => report_change(id, book.delete(id)),
+        Command::Archive(id, hidden) => report_change(id, book.archive(id, hidden)),
+        Command::Find(keyword,) => book.show(book.select(keyword, "", false)),
+        Command::Tag(tag,) => book.show(book.select("", tag, false)),
+        Command::List() => book.show(book.select("", "", true)),
+        Command::Help() => show_help(),
+        Command::Stats() => book.report(),
+        Command::Export() => book.export_markdown(),
+        Command::Quit() => { return false; },
+        Command::Invalid(reason,) => error("{}", reason),
+    }
+    true
+}
+
+fn main() {
+    let book = Notebook::new();
+    print("Gibberish 笔记本：笔记仅保存在本次会话，退出后不保留。");
+    show_help();
+    loop {
+        let (has_line, line) = input("> ");
+        if !has_line { break; }
+        if line == "" { continue; }
+        if !execute(book, parse_command(line)) { break; }
+    }
+    print("已退出。");
+}

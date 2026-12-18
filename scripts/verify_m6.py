@@ -135,7 +135,7 @@ def command(args):
     return result
 
 
-def execute(name, source, compiler, runtime, work, expected=0, *, environment=None, heap_limit=None):
+def execute(name, source, compiler, runtime, work, expected=0, *, environment=None, heap_limit=None, stdin_data=b""):
     path = work / f"{name}.gib"
     path.write_text(source, encoding="utf-8")
     ir = command([compiler, "--ir", path])
@@ -172,7 +172,7 @@ ok:
     for level, module in (("O0", ll), ("O2", optimized)):
         executable = work / f"{name}.{level}.exe"
         command(["clang++", "--target=x86_64-w64-windows-gnu", f"-{level}", module, runtime, "-o", executable])
-        result = subprocess.run([str(executable)], capture_output=True, timeout=10, env=environment)
+        result = subprocess.run([str(executable)], input=stdin_data, capture_output=True, timeout=10, env=environment)
         (work / f"{name}.{level}.stdout").write_bytes(result.stdout)
         (work / f"{name}.{level}.stderr").write_bytes(result.stderr)
         if result.returncode != expected:
