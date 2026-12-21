@@ -27,6 +27,10 @@ namespace gibc::ir
       out << "\npanic.overflow:\n"
              "  call void @gib_panic(i32 1)\n"
              "  unreachable\n";
+    if (needsZeroDivisorPanic)
+      out << "\npanic.divzero:\n"
+             "  call void @gib_panic(i32 2)\n"
+             "  unreachable\n";
     out << "}\n";
   }
 

@@ -34,6 +34,7 @@ namespace gibc::semantic
       SimpleType checkBinary(BinaryExpr &binary);
       SimpleType inferType(Expr &expr);
       SimpleType checkExpression(Expr &expr);
+      void checkCondition(Expr &condition);
       void checkDeclaration(DeclStmt &decl);
       void checkAssignment(AssignStmt &assign);
       void checkStatement(Stmt &stmt);
@@ -100,6 +101,7 @@ namespace gibc::semantic
       case BinaryOp::Add:
       case BinaryOp::Sub:
       case BinaryOp::Mul:
+      case BinaryOp::Mod:
         if (checkExpression(*binary.left) != SimpleType::I32)
           fail(binary.left->range, "expected i32 operand");
         if (checkExpression(*binary.right) != SimpleType::I32)
@@ -150,6 +152,12 @@ namespace gibc::semantic
       return *expr.inferredType;
     }
 
+    void Analyzer::checkCondition(Expr &condition)
+    {
+      if (checkExpression(condition) != SimpleType::Bool)
+        fail(condition.range, "expected bool condition");
+    }
+
     void Analyzer::checkDeclaration(DeclStmt &decl)
     {
       auto *binding = dynamic_cast<BindingPattern *>(decl.pattern.get());
@@ -186,6 +194,11 @@ namespace gibc::semantic
         checkDeclaration(*decl);
       else if (auto *assign = dynamic_cast<AssignStmt *>(&stmt))
         checkAssignment(*assign);
+      else if (auto *loop = dynamic_cast<WhileStmt *>(&stmt))
+      {
+        checkCondition(*loop->condition);
+        checkBlock(loop->body);
+      }
       else if (auto *expr = dynamic_cast<ExprStmt *>(&stmt))
       {
         const auto type = checkExpression(*expr->expression);
@@ -217,20 +230,21 @@ namespace gibc::semantic
     SimpleType Analyzer::checkIf(IfExpr &ifExpr)
     {
       std::optional<SimpleType> resultType;
-      for (auto &branch : ifExpr.branches){
-        if (checkExpression(*branch.condition) != SimpleType::Bool)
-          fail(branch.condition->range, "expected bool condition");
-        auto branchType = checkBlock(branch.body);
+      for (auto &branch : ifExpr.branches)
+      {
+        checkCondition(*branch.condition);
+        const auto branchType = checkBlock(branch.body);
         if (!resultType)
           resultType = branchType;
         else if (*resultType != branchType)
           fail(ifExpr.range, "mismatched types in 'if' branches");
       }
-      if(ifExpr.otherwise){
-        if(checkBlock(*ifExpr.otherwise) != *resultType)
+      if (ifExpr.otherwise)
+      {
+        if (checkBlock(*ifExpr.otherwise) != *resultType)
           fail(ifExpr.otherwise->range, "mismatched types in 'if' branches");
       }
-      else if(*resultType != SimpleType::Unit)
+      else if (*resultType != SimpleType::Unit)
         fail(ifExpr.range, "if without 'else' must return ()");
       return *resultType;
     }

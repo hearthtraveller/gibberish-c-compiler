@@ -54,7 +54,11 @@ namespace gibc::ir
       return value;
     }
     if (const auto *binary = dynamic_cast<const ast::BinaryExpr *>(&expr))
+    {
+      if (binary->op == ast::BinaryOp::Mod)
+        return checkedRemainder(*binary);
       return checkedArithmetic(*binary);
+    }
     throw std::logic_error("unsupported expression in IR generation");
   }
 
@@ -69,9 +73,34 @@ namespace gibc::ir
     const auto value = "%v." + id;
     body << "  %pair." << id << " = call { i32, i1 } " << intrinsic << "(i32 " << left << ", i32 " << right << ")\n"
          << "  " << value << " = extractvalue { i32, i1 } %pair." << id << ", 0\n"
-         << "  %overflow." << id << " = extractvalue { i32, i1 } %pair." << id << ", 1\n"
-         << "  br i1 %overflow." << id << ", label %panic.overflow, label %ok." << id << "\n\n"
-         << "ok." << id << ":\n";
+         << "  %overflow." << id << " = extractvalue { i32, i1 } %pair." << id << ", 1\n";
+    conditionalBranch("%overflow." + id, "panic.overflow", "ok." + id);
+    body << "ok." << id << ":\n";
+    return value;
+  }
+
+  std::string FunctionEmitter::checkedRemainder(const ast::BinaryExpr &binary)
+  {
+    const auto left = expression(*binary.left);
+    auto divisor = expression(*binary.right);
+    const auto id = std::to_string(nextId++);
+    const auto *literal = dynamic_cast<const ast::IntegerLiteral *>(binary.right.get());
+    if (!literal || literal->value == 0)
+    {
+      needsZeroDivisorPanic = true;
+      const auto isZero = "%rem.zero." + id;
+      const auto okLabel = "rem.ok." + id;
+      body << "  " << isZero << " = icmp eq i32 " << divisor << ", 0\n";
+      conditionalBranch(isZero, "panic.divzero", okLabel);
+      body << okLabel << ":\n";
+
+      // 除数为 -1 和 1 时余数都为 0，用 1 避开 INT_MIN % -1 的溢出。
+      body << "  %rem.negone." << id << " = icmp eq i32 " << divisor << ", -1\n"
+           << "  %rem.divisor." << id << " = select i1 %rem.negone." << id << ", i32 1, i32 " << divisor << '\n';
+      divisor = "%rem.divisor." + id;
+    }
+    const auto value = "%v." + id;
+    body << "  " << value << " = srem i32 " << left << ", " << divisor << '\n';
     return value;
   }
 
@@ -146,8 +175,8 @@ namespace gibc::ir
       const bool hasElif = i + 1 < ifExpr.branches.size();
       const auto falseLabel = hasElif ? "if.elif." + branchId : elseLabel;
 
-      body << "  br i1 " << condition << ", label %" << thenLabel << ", label %" << falseLabel << "\n\n"
-           << thenLabel << ":\n";
+      conditionalBranch(condition, thenLabel, falseLabel);
+      body << thenLabel << ":\n";
       emitBranch(branch.body);
 
       // 只有上一个条件为假，才会进入下一个 elif 的条件块。
