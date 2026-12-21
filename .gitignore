@@ -23,3 +23,5 @@
 .vs/
 .vscode/
 __pycache__/
+
+*.DS_Store
