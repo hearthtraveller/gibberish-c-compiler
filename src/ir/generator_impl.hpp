@@ -21,6 +21,8 @@ namespace gibc::ir
     void store(ast::SymbolId id, const ast::Expr &source);
     std::string expression(const ast::Expr &expr);
     std::string checkedArithmetic(const ast::BinaryExpr &binary);
+    std::string comparison(const ast::BinaryExpr &binary);
+    std::string ifExpression(const ast::IfExpr &ifExpr);
 
     // 栈槽统一放入入口块，初始化指令留在声明的执行位置。
     std::ostringstream slots;

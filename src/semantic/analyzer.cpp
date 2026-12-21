@@ -38,6 +38,7 @@ namespace gibc::semantic
       void checkAssignment(AssignStmt &assign);
       void checkStatement(Stmt &stmt);
       SimpleType checkBlock(Block &block);
+      SimpleType checkIf(IfExpr &ifExpr);
 
       SymbolTable symbols;
     };
@@ -104,8 +105,19 @@ namespace gibc::semantic
         if (checkExpression(*binary.right) != SimpleType::I32)
           fail(binary.right->range, "expected i32 operand");
         return SimpleType::I32;
+      case BinaryOp::Lt:
+      case BinaryOp::Gt:
+      case BinaryOp::Le:
+      case BinaryOp::Ge:
+      case BinaryOp::Eq:
+      case BinaryOp::Ne:
+        if (checkExpression(*binary.left) != SimpleType::I32)
+          fail(binary.left->range, "expected i32 operand");
+        if (checkExpression(*binary.right) != SimpleType::I32)
+          fail(binary.right->range, "expected i32 operand");
+        return SimpleType::Bool;
       default:
-        fail(binary.range, "only binary '+', '-' and '*' are supported");
+        fail(binary.range, "out of supported binary operators");
       }
     }
 
@@ -127,6 +139,8 @@ namespace gibc::semantic
         return SimpleType::Bool;
       if (dynamic_cast<const UnitLiteral *>(&expr))
         return SimpleType::Unit;
+      if (auto *ifExpr = dynamic_cast<IfExpr *>(&expr))
+        return checkIf(*ifExpr);
       fail(expr.range, "unsupported expression");
     }
 
@@ -198,6 +212,27 @@ namespace gibc::semantic
       declare(main.name, SymbolKind::Function, SimpleType::Unit, false);
       if (checkBlock(main.body) != SimpleType::Unit)
         fail(main.body.tail->range, "'main' must return ()");
+    }
+
+    SimpleType Analyzer::checkIf(IfExpr &ifExpr)
+    {
+      std::optional<SimpleType> resultType;
+      for (auto &branch : ifExpr.branches){
+        if (checkExpression(*branch.condition) != SimpleType::Bool)
+          fail(branch.condition->range, "expected bool condition");
+        auto branchType = checkBlock(branch.body);
+        if (!resultType)
+          resultType = branchType;
+        else if (*resultType != branchType)
+          fail(ifExpr.range, "mismatched types in 'if' branches");
+      }
+      if(ifExpr.otherwise){
+        if(checkBlock(*ifExpr.otherwise) != *resultType)
+          fail(ifExpr.otherwise->range, "mismatched types in 'if' branches");
+      }
+      else if(*resultType != SimpleType::Unit)
+        fail(ifExpr.range, "if without 'else' must return ()");
+      return *resultType;
     }
   }
 

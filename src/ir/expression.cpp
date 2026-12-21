@@ -24,14 +24,25 @@ namespace gibc::ir
 
   std::string FunctionEmitter::expression(const ast::Expr &expr)
   {
+    if (const auto *conditional = dynamic_cast<const ast::IfExpr *>(&expr))
+      return ifExpression(*conditional);
     if (const auto *nested = dynamic_cast<const ast::BlockExpr *>(&expr))
     {
-      if (expr.inferredType != ast::SimpleType::Unit && expr.inferredType != ast::SimpleType::I32)
+      if (expr.inferredType != ast::SimpleType::Unit && expr.inferredType != ast::SimpleType::I32 &&
+          expr.inferredType != ast::SimpleType::Bool)
         throw std::logic_error("unsupported block type in IR generation");
       return block(nested->body);
     }
     if (expr.inferredType == ast::SimpleType::Unit && dynamic_cast<const ast::UnitLiteral *>(&expr))
       return "zeroinitializer";
+    if (expr.inferredType == ast::SimpleType::Bool)
+    {
+      if (const auto *binary = dynamic_cast<const ast::BinaryExpr *>(&expr))
+        return comparison(*binary);
+      if (const auto *literal = dynamic_cast<const ast::BoolLiteral *>(&expr))
+        return literal->value ? "true" : "false";
+      throw std::logic_error("unsupported boolean expression in IR generation");
+    }
     if (expr.inferredType != ast::SimpleType::I32)
       throw std::logic_error("expected an i32 expression in IR generation");
     if (const auto *literal = dynamic_cast<const ast::IntegerLiteral *>(&expr))
@@ -61,6 +72,99 @@ namespace gibc::ir
          << "  %overflow." << id << " = extractvalue { i32, i1 } %pair." << id << ", 1\n"
          << "  br i1 %overflow." << id << ", label %panic.overflow, label %ok." << id << "\n\n"
          << "ok." << id << ":\n";
+    return value;
+  }
+
+  std::string FunctionEmitter::comparison(const ast::BinaryExpr &binary)
+  {
+    const auto left = expression(*binary.left);
+    const auto right = expression(*binary.right);
+
+    std::string predicate;
+    switch (binary.op)
+    {
+    case ast::BinaryOp::Lt:
+      predicate = "slt";
+      break;
+    case ast::BinaryOp::Le:
+      predicate = "sle";
+      break;
+    case ast::BinaryOp::Gt:
+      predicate = "sgt";
+      break;
+    case ast::BinaryOp::Ge:
+      predicate = "sge";
+      break;
+    case ast::BinaryOp::Eq:
+      predicate = "eq";
+      break;
+    case ast::BinaryOp::Ne:
+      predicate = "ne";
+      break;
+    default:
+      throw std::logic_error("unsupported comparison operator in IR generation");
+    }
+
+    const auto value = "%v." + std::to_string(nextId++);
+    body << "  " << value << " = icmp " << predicate << " i32 " << left << ", " << right << '\n';
+    return value;
+  }
+
+  std::string FunctionEmitter::ifExpression(const ast::IfExpr &ifExpr)
+  {
+    const auto id = std::to_string(nextId++);
+    const auto endLabel = "if.end." + id;
+    const auto elseLabel = ifExpr.otherwise ? "if.else." + id : endLabel;
+
+    // 有值的 if 在各分支写入同一个结果槽，在汇合块读取。
+    std::string_view resultType;
+    if (ifExpr.inferredType == ast::SimpleType::I32)
+      resultType = "i32";
+    else if (ifExpr.inferredType == ast::SimpleType::Bool)
+      resultType = "i1";
+    else if (ifExpr.inferredType != ast::SimpleType::Unit)
+      throw std::logic_error("unsupported if result type in IR generation");
+
+    const auto resultSlot = "%if.result." + id;
+    if (!resultType.empty())
+      slots << "  " << resultSlot << " = alloca " << resultType << '\n';
+
+    const auto emitBranch = [&](const ast::Block &branch)
+    {
+      const auto value = block(branch);
+      if (!resultType.empty())
+        body << "  store " << resultType << ' ' << value << ", ptr " << resultSlot << '\n';
+      body << "  br label %" << endLabel << "\n\n";
+    };
+
+    for (std::size_t i = 0; i < ifExpr.branches.size(); ++i)
+    {
+      const auto &branch = ifExpr.branches[i];
+      const auto condition = expression(*branch.condition);
+      const auto branchId = std::to_string(nextId++);
+      const auto thenLabel = "if.then." + branchId;
+      const bool hasElif = i + 1 < ifExpr.branches.size();
+      const auto falseLabel = hasElif ? "if.elif." + branchId : elseLabel;
+
+      body << "  br i1 " << condition << ", label %" << thenLabel << ", label %" << falseLabel << "\n\n"
+           << thenLabel << ":\n";
+      emitBranch(branch.body);
+
+      // 只有上一个条件为假，才会进入下一个 elif 的条件块。
+      if (hasElif)
+        body << falseLabel << ":\n";
+    }
+    if (ifExpr.otherwise)
+    {
+      body << elseLabel << ":\n";
+      emitBranch(*ifExpr.otherwise);
+    }
+    body << endLabel << ":\n";
+    if (resultType.empty())
+      return "zeroinitializer";
+
+    const auto value = "%v." + std::to_string(nextId++);
+    body << "  " << value << " = load " << resultType << ", ptr " << resultSlot << '\n';
     return value;
   }
 }
