@@ -9,18 +9,42 @@ namespace gibc::ir
     return "%slot." + std::to_string(id);
   }
 
+  std::string FunctionEmitter::block(const ast::Block &block)
+  {
+    for (const auto &stmt : block.statements)
+      statement(*stmt);
+    return block.tail ? expression(*block.tail) : "zeroinitializer";
+  }
+
+  void FunctionEmitter::store(ast::SymbolId id, const ast::Expr &source)
+  {
+    if (source.inferredType != ast::SimpleType::I32)
+      throw std::logic_error("expected an i32 value for store");
+    const auto value = expression(source);
+    body << "  store i32 " << value << ", ptr " << slotName(id) << '\n';
+  }
+
   void FunctionEmitter::statement(const ast::Stmt &stmt)
   {
-    const auto *decl = dynamic_cast<const ast::DeclStmt *>(&stmt);
-    if (!decl || decl->kind != ast::BindingKind::Let)
+    if (const auto *decl = dynamic_cast<const ast::DeclStmt *>(&stmt))
+    {
+      const auto *binding = dynamic_cast<const ast::BindingPattern *>(decl->pattern.get());
+      if (!binding)
+        throw std::logic_error("expected a single binding in IR generation");
+      const auto id = binding->name.symbol.value();
+      slots << "  " << slotName(id) << " = alloca i32\n";
+      store(id, *decl->initializer);
+    }
+    else if (const auto *assign = dynamic_cast<const ast::AssignStmt *>(&stmt))
+    {
+      const auto *target = dynamic_cast<const ast::VariableExpr *>(assign->target.get());
+      if (!target || assign->op != ast::AssignOp::Assign)
+        throw std::logic_error("unsupported assignment in IR generation");
+      store(target->name.symbol.value(), *assign->value);
+    }
+    else if (const auto *expr = dynamic_cast<const ast::ExprStmt *>(&stmt))
+      expression(*expr->expression);
+    else
       throw std::logic_error("unsupported statement in IR generation");
-    const auto *binding = dynamic_cast<const ast::BindingPattern *>(decl->pattern.get());
-    if (!binding)
-      throw std::logic_error("expected a single binding in IR generation");
-
-    const auto slot = slotName(binding->name.symbol.value());
-    const auto value = expression(*decl->initializer);
-    slots << "  " << slot << " = alloca i32\n";
-    body << "  store i32 " << value << ", ptr " << slot << '\n';
   }
 }

@@ -16,7 +16,9 @@ namespace gibc::ir
 
   private:
     static std::string slotName(ast::SymbolId id);
+    std::string block(const ast::Block &block);
     void statement(const ast::Stmt &stmt);
+    void store(ast::SymbolId id, const ast::Expr &source);
     std::string expression(const ast::Expr &expr);
     std::string checkedArithmetic(const ast::BinaryExpr &binary);
 

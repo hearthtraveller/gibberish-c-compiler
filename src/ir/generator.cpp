@@ -14,11 +14,9 @@ namespace gibc::ir
 
   void FunctionEmitter::emit(const ast::FnItem &function, std::ostream &out)
   {
-    for (const auto &stmt : function.body.statements)
-      statement(*stmt);
-    const auto &tail = function.body.tail;
-    if (tail && (tail->inferredType != ast::SimpleType::Unit || !dynamic_cast<const ast::UnitLiteral *>(tail.get())))
-      throw std::logic_error("unsupported function tail in IR generation");
+    if (function.body.tail && function.body.tail->inferredType != ast::SimpleType::Unit)
+      throw std::logic_error("expected a unit return type in IR generation");
+    block(function.body);
 
     for (const auto intrinsic : overflowIntrinsics)
       out << "declare { i32, i1 } " << intrinsic << "(i32, i32)\n";

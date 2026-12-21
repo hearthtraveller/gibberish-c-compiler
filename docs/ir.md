@@ -4,7 +4,7 @@
 
 GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查和语言语义的展开由 GibCC 负责，优化与机器码生成交给 LLVM，最后链接 Gibberish 运行时生成可执行程序。不维护另一套自定义指令集或 IR 解释器。
 
-当前 `--ir` 支持 [M1.1](mvp.md) 的局部整数绑定和加减乘，后续里程碑按本文约定扩展。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为初始验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
+当前 `--ir` 支持 [M1.1](mvp.md) 的整数算术和 [M1.2](../examples/m1.2.gib) 的可变绑定、普通赋值与嵌套块，后续里程碑按本文约定扩展。生成的 `.ll` 通过外部工具校验和编译，GibCC 本身不链接 LLVM 库。本项目以 LLVM/Clang 19.1.x 为初始验证基线，使用 `ptr` 不透明指针；升级工具链时重新验证输出。
 
 ## 类型与表示
 
@@ -73,7 +73,7 @@ GibCC 直接生成标准 LLVM IR 文本（`.ll`）。名称绑定、类型检查
 
 ## 工具链与验收
 
-### 编译 M1.1
+### 编译 M1.1 和 M1.2
 
 在仓库根目录生成和校验模块。以下链接命令需要 Clang 和对应的 MinGW 头文件、库与链接器。
 
@@ -86,7 +86,9 @@ clang --target=x86_64-w64-windows-gnu -O0 m1.ll runtime/panic.c -o m1.exe
 clang --target=x86_64-w64-windows-gnu -O2 m1.opt.ll runtime/panic.c -o m1-opt.exe
 ```
 
-两个程序都应静默退出，退出码为 0。将输入换成 `fn main() { let x = 2147483647 + 1; }` 后，生成与校验仍应成功，执行时报告溢出并以非零状态退出。使用安装后的编译器时，运行时源码位于安装前缀下的 `share/gibc/runtime/panic.c`。
+将第一条命令的输入换为 `examples/m1.2.gib` 后，重复上述步骤即可验证 M1.2。未优化时，`result`、外层 `x` 和内层 `x` 各有一个栈槽，两条赋值依次将 6 和 16 写入 `result`。
+
+两个示例在优化前后都应静默退出，退出码为 0。将输入换成 `fn main() { let x = 2147483647 + 1; }` 后，生成与校验仍应成功，执行时报告溢出并以非零状态退出。使用安装后的编译器时，运行时源码位于安装前缀下的 `share/gibc/runtime/panic.c`。
 
 在 x86-64 Linux 上可用 `clang -O0 m1.ll runtime/panic.c -o m1` 做本机验证。Clang 会提示用宿主目标覆盖模块的 Windows 目标。此时要从 IR 重新编译，不能链接 Windows 目标文件。
 
@@ -102,7 +104,7 @@ clang --target=x86_64-w64-windows-gnu -O0 program.ll runtime.c runtime/panic.c -
 clang --target=x86_64-w64-windows-gnu -O2 program.opt.ll runtime.c runtime/panic.c -o program-opt.exe
 ```
 
-两个程序都应输出 `10` 并正常退出。这些命令验证手写的循环与函数调用示例，超出当前 M1.1 的生成范围。需要分开生成目标文件时，可使用 `llc -filetype=obj`，再交给同一目标的 Clang 驱动链接。
+两个程序都应输出 `10` 并正常退出。这些命令验证手写的循环与函数调用示例，超出当前 M1.2 的生成范围。需要分开生成目标文件时，可使用 `llc -filetype=obj`，再交给同一目标的 Clang 驱动链接。
 
 `--ir` 在内存中生成完整模块再交给 CLI 输出，诊断写入标准错误，编译失败时不发布残缺模块。Verifier 检查 LLVM 结构与类型正确性，语言结果仍需通过执行里程碑程序验证，不能比较固定临时变量名称或优化后的指令排版。
 

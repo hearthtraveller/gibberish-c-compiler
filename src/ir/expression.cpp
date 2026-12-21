@@ -24,6 +24,14 @@ namespace gibc::ir
 
   std::string FunctionEmitter::expression(const ast::Expr &expr)
   {
+    if (const auto *nested = dynamic_cast<const ast::BlockExpr *>(&expr))
+    {
+      if (expr.inferredType != ast::SimpleType::Unit && expr.inferredType != ast::SimpleType::I32)
+        throw std::logic_error("unsupported block type in IR generation");
+      return block(nested->body);
+    }
+    if (expr.inferredType == ast::SimpleType::Unit && dynamic_cast<const ast::UnitLiteral *>(&expr))
+      return "zeroinitializer";
     if (expr.inferredType != ast::SimpleType::I32)
       throw std::logic_error("expected an i32 expression in IR generation");
     if (const auto *literal = dynamic_cast<const ast::IntegerLiteral *>(&expr))

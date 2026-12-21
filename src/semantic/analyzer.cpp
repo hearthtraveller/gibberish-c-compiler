@@ -29,12 +29,14 @@ namespace gibc::semantic
       [[noreturn]] static void fail(SourceRange range, std::string_view message);
       static FnItem &entryPoint(Program &program);
 
-      void declare(Name &name, SymbolKind kind, SimpleType type);
-      SimpleType resolveVariable(VariableExpr &variable) const;
+      void declare(Name &name, SymbolKind kind, SimpleType type, bool isMutable);
+      const Symbol &resolveVariable(VariableExpr &variable) const;
       SimpleType checkBinary(BinaryExpr &binary);
       SimpleType inferType(Expr &expr);
       SimpleType checkExpression(Expr &expr);
       void checkDeclaration(DeclStmt &decl);
+      void checkAssignment(AssignStmt &assign);
+      void checkStatement(Stmt &stmt);
       SimpleType checkBlock(Block &block);
 
       SymbolTable symbols;
@@ -66,9 +68,9 @@ namespace gibc::semantic
       return *fn;
     }
 
-    void Analyzer::declare(Name &name, SymbolKind kind, SimpleType type)
+    void Analyzer::declare(Name &name, SymbolKind kind, SimpleType type, bool isMutable)
     {
-      const auto [symbol, inserted] = symbols.insert(name, kind, type);
+      const auto [symbol, inserted] = symbols.insert(name, kind, type, isMutable);
       if (!inserted)
       {
         const auto previous = symbol.declaration.begin;
@@ -78,7 +80,7 @@ namespace gibc::semantic
       name.symbol = symbol.id;
     }
 
-    SimpleType Analyzer::resolveVariable(VariableExpr &variable) const
+    const Symbol &Analyzer::resolveVariable(VariableExpr &variable) const
     {
       auto &name = variable.name;
       const auto *symbol = symbols.lookup(name.text);
@@ -87,7 +89,7 @@ namespace gibc::semantic
       if (symbol->kind != SymbolKind::Local)
         fail(variable.range, "'" + name.text + "' is not a local variable");
       name.symbol = symbol->id;
-      return symbol->type;
+      return *symbol;
     }
 
     SimpleType Analyzer::checkBinary(BinaryExpr &binary)
@@ -116,7 +118,9 @@ namespace gibc::semantic
         return SimpleType::I32;
       }
       if (auto *variable = dynamic_cast<VariableExpr *>(&expr))
-        return resolveVariable(*variable);
+        return resolveVariable(*variable).type;
+      if (auto *block = dynamic_cast<BlockExpr *>(&expr))
+        return checkBlock(block->body);
       if (auto *binary = dynamic_cast<BinaryExpr *>(&expr))
         return checkBinary(*binary);
       if (dynamic_cast<const BoolLiteral *>(&expr))
@@ -134,8 +138,6 @@ namespace gibc::semantic
 
     void Analyzer::checkDeclaration(DeclStmt &decl)
     {
-      if (decl.kind != BindingKind::Let)
-        fail(decl.range, "only 'let' declarations are supported");
       auto *binding = dynamic_cast<BindingPattern *>(decl.pattern.get());
       if (!binding)
         fail(decl.pattern->range, "expected a single binding name");
@@ -146,19 +148,45 @@ namespace gibc::semantic
       const auto type = checkExpression(*decl.initializer);
       if (type != SimpleType::I32)
         fail(decl.initializer->range, "expected i32 initializer");
-      declare(binding->name, SymbolKind::Local, type);
+      declare(binding->name, SymbolKind::Local, type, decl.kind == BindingKind::Var);
+    }
+
+    void Analyzer::checkAssignment(AssignStmt &assign)
+    {
+      if (assign.op != AssignOp::Assign)
+        fail(assign.range, "compound assignment is not supported");
+      auto *target = dynamic_cast<VariableExpr *>(assign.target.get());
+      if (!target)
+        fail(assign.target->range, "expected a variable as assignment target");
+      const auto &symbol = resolveVariable(*target);
+      if (!symbol.isMutable)
+        fail(target->name.range, "cannot assign to immutable binding '" + target->name.text + "'");
+      target->inferredType = symbol.type;
+      if (checkExpression(*assign.value) != target->inferredType)
+        fail(assign.value->range, "assignment type does not match the target");
+    }
+
+    void Analyzer::checkStatement(Stmt &stmt)
+    {
+      if (auto *decl = dynamic_cast<DeclStmt *>(&stmt))
+        checkDeclaration(*decl);
+      else if (auto *assign = dynamic_cast<AssignStmt *>(&stmt))
+        checkAssignment(*assign);
+      else if (auto *expr = dynamic_cast<ExprStmt *>(&stmt))
+      {
+        const auto type = checkExpression(*expr->expression);
+        if (type != SimpleType::I32 && type != SimpleType::Unit)
+          fail(expr->range, "unsupported expression statement type");
+      }
+      else
+        fail(stmt.range, "unsupported statement");
     }
 
     SimpleType Analyzer::checkBlock(Block &block)
     {
       symbols.enterScope();
       for (auto &statement : block.statements)
-      {
-        auto *decl = dynamic_cast<DeclStmt *>(statement.get());
-        if (!decl)
-          fail(statement->range, "only 'let' declarations are supported");
-        checkDeclaration(*decl);
-      }
+        checkStatement(*statement);
       const auto type = block.tail ? checkExpression(*block.tail) : SimpleType::Unit;
       symbols.leaveScope();
       return type;
@@ -167,7 +195,7 @@ namespace gibc::semantic
     void Analyzer::analyze(Program &program)
     {
       auto &main = entryPoint(program);
-      declare(main.name, SymbolKind::Function, SimpleType::Unit);
+      declare(main.name, SymbolKind::Function, SimpleType::Unit, false);
       if (checkBlock(main.body) != SimpleType::Unit)
         fail(main.body.tail->range, "'main' must return ()");
     }

@@ -15,9 +15,10 @@ namespace gibc::semantic
     scopes.pop_back();
   }
 
-  std::pair<const Symbol &, bool> SymbolTable::insert(const ast::Name &name, SymbolKind kind, ast::SimpleType type)
+  std::pair<const Symbol &, bool> SymbolTable::insert(const ast::Name &name, SymbolKind kind, ast::SimpleType type,
+                                                      bool isMutable)
   {
-    const auto [entry, inserted] = scopes.back().emplace(name.text, Symbol{nextId, name.range, kind, type});
+    const auto [entry, inserted] = scopes.back().emplace(name.text, Symbol{nextId, name.range, kind, type, isMutable});
     if (inserted)
       ++nextId;
     return {entry->second, inserted};

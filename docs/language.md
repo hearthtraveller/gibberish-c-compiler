@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [EBNF 文法](grammar.md) · [IR 翻译规则](lowering.md)
 
-本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 目前只支持 [M1.1 的语义检查](development.md#语义分析)。`gibc --ir` 可生成同一子集的 LLVM IR，生成可执行程序需要[外部工具链](ir.md#工具链与验收)。
+本文介绍 Gibberish 的语法和语义。可以用 `gibc --tokens` 查看示例的分词结果，用 `gibc --ast` 查看语法树。`gibc --check` 目前支持到 [M1.2 的语义检查](development.md#语义分析)。`gibc --ir` 可生成同一子集的 LLVM IR，生成可执行程序需要[外部工具链](ir.md#工具链与验收)。
 
 ## 第一个程序
 

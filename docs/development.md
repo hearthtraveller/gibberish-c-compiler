@@ -6,7 +6,7 @@
 
 GibCC 是 Gibberish 的编译器。`gibc` 是命令行程序名，也是编译器的 C++ 命名空间。[构建配置](../CMakeLists.txt)将编译驱动、词法器、解析器、语义分析器、LLVM IR 生成器、诊断及 Token 和 AST 打印器编入 `gibc_core`。
 
-[命令行入口](../src/main.cpp)通过 [CLI11 2.7.2](../lib/CLI11/README.md) 读取一个源文件路径。默认模式 `--tokens` 只做词法分析，`--ast` 继续解析并打印语法树，`--check` 继续执行 [M1.1 语义检查](#语义分析)，`--ir` 通过检查后输出 LLVM IR。四种模式互斥。示例使用 `.gib` 扩展名，命令行不限制文件后缀。运行 `gibc --help` 可查看参数。
+[命令行入口](../src/main.cpp)通过 [CLI11 2.7.2](../lib/CLI11/README.md) 读取一个源文件路径。默认模式 `--tokens` 只做词法分析，`--ast` 继续解析并打印语法树，`--check` 继续执行 [M1.2 语义检查](#语义分析)，`--ir` 通过检查后输出 LLVM IR。四种模式互斥。示例使用 `.gib` 扩展名，命令行不限制文件后缀。运行 `gibc --help` 可查看参数。
 
 `main` 只负责参数解析，把输出选项表映射为 `driver::Options`。CLI 的输出选项组最多允许选择一种模式；新增模式时扩展 `driver::Output`、选项表和驱动中的编译分派。[编译驱动](../include/driver.hpp)负责源码读取、执行所需阶段和统一诊断，`run(options, out, errors)` 接收输出流并返回退出码，不依赖 CLI11 或全局标准流。仅打印 Token 时不进入解析阶段；各阶段完成后才调用对应打印器。
 
@@ -110,9 +110,13 @@ gibc::ast::Program example()
 
 ### 语义分析
 
-`gibc --check examples/m1.1.gib` 成功时无输出，退出码为 0。失败时报告首个错误的位置和原因，退出码为 1。词法和语法错误保留各自的阶段，语义错误使用 `Stage::Semantic`。
+`gibc --check examples/m1.2.gib` 成功时无输出，退出码为 0。失败时报告首个错误的位置和原因，退出码为 1。词法和语法错误保留各自的阶段，语义错误使用 `Stage::Semantic`。
 
-当前只检查一个无参数、返回 `()` 的 `main`。返回类型可省略，函数体可以没有尾表达式，也可显式写出 `()`。局部声明使用 `let x = 表达式;`，可显式标注 `i32`。初始化式支持整数、已声明的局部变量、括号和二元 `+`、`-`、`*`。整数字面量须在 `i32` 范围内，运算溢出留给运行时检查。`var`、赋值、嵌套块等尚未支持的结构会触发诊断。
+当前只检查一个无参数、返回 `()` 的 `main`。返回类型可省略。局部声明用 `let` 或 `var` 绑定单个名字，类型可推断或显式标注为 `i32`。整数表达式支持字面量、已声明的局部变量、括号、块和二元 `+`、`-`、`*`。字面量须在 `i32` 范围内，运算溢出留给运行时检查。
+
+[M1.2](../examples/m1.2.gib) 支持普通赋值 `x = 表达式;`。目标必须是当前可见的 `var`，右值类型须与目标一致。内层 `let` 会遮蔽外层同名 `var`，此时对该名字赋值会报错。复合赋值、字段和下标写入尚未支持。
+
+嵌套块引入独立作用域。块的类型由尾表达式决定，没有尾表达式时为 `()`。用作语句的 `i32` 或 `()` 表达式仍会求值，其结果被丢弃。
 
 在前端示例的基础上引入 [analyzer.hpp](../include/semantic/analyzer.hpp)，即可检查解析结果。
 
@@ -121,21 +125,21 @@ auto program = parseExample();
 gibc::semantic::analyze(program);
 ```
 
-每次调用创建独立的内部 `Analyzer`，持有[符号表](../include/semantic/symbol_table.hpp)，负责语义规则、AST 标注和统一的 `fail()` 诊断入口。符号表只管理作用域、分配编号并存储和查找符号，不修改 AST 或生成诊断。`insert(name, kind, type)` 从只读的 `ast::Name` 读取名字与声明位置，返回符号引用及是否插入成功；同层重名时返回已有符号且不消耗编号，由分析器报告重名及原声明位置。
+每次调用创建独立的内部 `Analyzer`，持有[符号表](../include/semantic/symbol_table.hpp)，负责语义规则、AST 标注和统一的 `fail()` 诊断入口。符号表只管理作用域、分配编号并存储和查找符号，不修改 AST 或生成诊断。`insert(name, kind, type, isMutable)` 从只读的 `ast::Name` 读取名字与声明位置，并记录绑定能否重新赋值，返回符号引用及是否插入成功；同层重名时返回已有符号且不消耗编号，由分析器报告重名及原声明位置。
 
 名字从当前作用域逐层向外查找，同层不得重复声明。先检查初始化式，再登记新绑定，因此 `let x = x;` 不能引用它自己。作用域退出后不复用符号编号，符号引用和指针不能在其所属作用域退出后继续使用。
 
-分析成功后，函数名与绑定名的 `Name::symbol` 保存声明编号，变量引用的 `VariableExpr::name.symbol` 指向相应声明，`Expr::inferredType` 保存表达式的静态类型。后续阶段只消费成功分析的 AST。分析失败时已写入的部分结果不保证完整。
+分析成功后，函数名与绑定名的 `Name::symbol` 保存声明编号，变量读取和赋值目标的 `VariableExpr::name.symbol` 指向相应声明，`Expr::inferredType` 保存表达式的静态类型。后续阶段只消费成功分析的 AST。分析失败时已写入的部分结果不保证完整。
 
 ### LLVM IR 生成
 
-`gibc --ir examples/m1.1.gib > m1.ll` 在语义检查成功后调用 [ir::generate(program, out)](../include/ir/generator.hpp)。生成器读取 AST 中的符号编号和表达式类型，先在内存中构建完整模块，再写入输出流。诊断只写入标准错误流。
+`gibc --ir examples/m1.2.gib > m12.ll` 在语义检查成功后调用 [ir::generate(program, out)](../include/ir/generator.hpp)。生成器读取 AST 中的符号编号和表达式类型，先在内存中构建完整模块，再写入输出流。诊断只写入标准错误流。
 
 [FunctionEmitter](../src/ir/generator_impl.hpp) 的 `emit(function, out)` 接收完整的 `FnItem`，从中读取函数名称与函数体。函数定义和平台入口包装器通过同一个内部命名函数生成 LLVM 符号。生成器分开收集入口栈槽和按执行顺序生成的指令，变量读写共用按符号编号命名的栈槽，临时值和基本块编号在函数内分配。二元运算先求左侧再求右侧，成功时进入下一基本块，溢出时跳转到函数内共享的错误块。工具链命令见[验收说明](ir.md#工具链与验收)。
 
 ### 模块分工
 
-公开头文件位于 [include/](../include/)，实现文件位于 [src/](../src/)。语义分析和 LLVM IR 生成均支持 M1.1。通过外部 LLVM 工具校验、优化和编译，构建 GibCC 不依赖 LLVM 库。
+公开头文件位于 [include/](../include/)，实现文件位于 [src/](../src/)。语义分析和 LLVM IR 生成均支持 M1.1 和 M1.2。通过外部 LLVM 工具校验、优化和编译，构建 GibCC 不依赖 LLVM 库。
 
 `utils` 提供跨模块使用的类型和函数，不依赖 Lexer、Parser 或 AST。词法器和解析器共用 `decodeUtf8` 与 `decodeEscape`，分别负责跟踪源码位置和构造字面量。两个打印器共用 `writeEscaped`，由调用方选择输出风格。Token 保留原文中的引号和反斜杠，AST 则转义解码后的双引号和反斜杠，并用十六进制显示控制字符。
 
@@ -180,8 +184,8 @@ cmake --build build --config Debug
 
 1. 已按[词法规则](grammar.md#词法)实现 Token 和扫描器。Gibberish 只支持 `//` 行注释，`/*` 和 `*/` 中的符号分别按运算符扫描。
 2. 已用递归下降解析器构建 AST，支持 [P0](mvp.md) 和[里程碑示例](../examples/)。
-3. 已实现 M1.1 的名称绑定和类型检查。后续按[语言指南](language.md)扩展类型检查并加入可变性检查。检查声明和迭代循环的模式是否一定匹配，`match` 不做穷尽性检查。
-4. 已按[翻译规则](lowering.md)为 `m1.1.gib` 直接生成 [LLVM IR](ir.md)。先用 `llvm-as` 和 verifier 检查模块，再用 `mem2reg` 提升局部栈槽。
+3. 已实现 M1.2 的名称绑定、类型和可变性检查。后续按[语言指南](language.md)扩展类型检查，检查声明和迭代循环的模式是否一定匹配，`match` 不做穷尽性检查。
+4. 已按[翻译规则](lowering.md)为 `m1.1.gib` 和 `m1.2.gib` 直接生成 [LLVM IR](ir.md)。先用 `llvm-as` 和 verifier 检查模块，再用 `mem2reg` 提升局部栈槽。
 5. 用 LLVM/Clang 编译并链接运行时，执行对应示例。先验证整数算术和溢出，再逐步加入控制流、函数、字符串及容器；保持优化前后的语言行为一致。工具链命令见[验收说明](ir.md#工具链与验收)。
 
 ## 待定设计
